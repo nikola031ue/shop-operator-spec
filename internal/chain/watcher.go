@@ -137,14 +137,16 @@ func (w *Watcher) Pass(ctx context.Context) time.Duration {
 	confirmed := head - conf
 	headers := map[uint64]*types.Header{}
 
-	// A read position above the head was written against another chain or endpoint. Waiting for
-	// the chain to get there would silently miss every payment until then, so the Wallet is
-	// reported and left out until an admin clears its status.payments.
+	// A read position above the head comes from another chain or an endpoint that was further
+	// ahead. The Wallet is reported, not left to wait silently, and stays out of the pass while its
+	// position is above the head. The error clears itself with the first advance after that;
+	// clearing status.payments instead restarts the address at the confirmed head.
 	wallets = slices.DeleteFunc(wallets, func(wl shophubv1alpha1.Wallet) bool {
 		if c := cursor(&wl); c > 0 && uint64(c) > head {
 			w.mark(ctx, &wl, shophubv1alpha1.PaymentsReasonCursorAheadOfChain, fmt.Sprintf(
-				"the read position (block %d) is above the chain head (block %d): it comes from another "+
-					"chain or endpoint; payments to this address are not read until status.payments is cleared", c, head))
+				"the read position (block %d) is above the chain head (block %d): the endpoint is behind, or the "+
+					"position comes from another chain; payments to this address are not read until the chain "+
+					"passes it or status.payments is cleared", c, head))
 			return true
 		}
 		return false

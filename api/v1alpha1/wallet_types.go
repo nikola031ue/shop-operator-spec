@@ -120,8 +120,9 @@ const (
 	// chain id (e.g. a mainnet URL in the RPC Secret); nothing is read until it is fixed.
 	PaymentsReasonWrongChain = "WrongChain"
 	// PaymentsReasonCursorAheadOfChain: this Wallet's scannedThroughBlock is above the chain's
-	// head, so it was written against another chain or endpoint; this address is not read until
-	// an admin clears status.payments (the watcher then starts it at the confirmed head).
+	// head: the endpoint is behind, or the position was written against another chain. This
+	// address is not read meanwhile. It clears itself once a confirmed block above the position is
+	// read; clearing status.payments instead starts the address at the confirmed head.
 	PaymentsReasonCursorAheadOfChain = "CursorAheadOfChain"
 )
 

@@ -371,7 +371,8 @@ func TestWatcherRefusesAProviderOnTheWrongChain(t *testing.T) {
 
 // A read position above the head (written against another chain) is an error, not a wait: the
 // Wallet reports CursorAheadOfChain, keeps its value, gets no deliveries, and restarts at the
-// confirmed head once an admin clears status.payments.
+// confirmed head once an admin clears status.payments. Left alone it clears itself once the chain
+// passes the position (TestWatcherClearsAReadPositionAboveTheHeadOnceTheChainPassesIt).
 func TestWatcherReportsAReadPositionAboveTheHead(t *testing.T) {
 	h := newHarness(t, 10, true)
 	ctx := context.Background()
@@ -412,5 +413,41 @@ func TestWatcherReportsAReadPositionAboveTheHead(t *testing.T) {
 	h.watcher.Pass(ctx)
 	if p := h.payments(t); p.LastError != "" || p.ScannedThroughBlock != int64(h.head(t)-3) {
 		t.Fatalf("status after clearing = %+v", p)
+	}
+}
+
+// Left alone, CursorAheadOfChain clears itself, but only once a confirmed block above the position
+// is read, not as soon as the head reaches it.
+func TestWatcherClearsAReadPositionAboveTheHeadOnceTheChainPassesIt(t *testing.T) {
+	h := newHarness(t, 10, true)
+	ctx := context.Background()
+	h.mine(t, 5)
+	h.watcher.Pass(ctx)
+
+	ahead := h.head(t) + 5
+	var wl shophubv1alpha1.Wallet
+	if err := h.k8s.Get(ctx, h.wallet, &wl); err != nil {
+		t.Fatal(err)
+	}
+	wl.Status.Payments.ScannedThroughBlock = int64(ahead)
+	if err := h.k8s.Status().Update(ctx, &wl); err != nil {
+		t.Fatal(err)
+	}
+	for h.head(t) < ahead+3 { // 3 confirmations: the position itself is confirmed, nothing above it is
+		h.watcher.Pass(ctx)
+		if p := h.payments(t); p.LastError != shophubv1alpha1.PaymentsReasonCursorAheadOfChain || p.ScannedThroughBlock != int64(ahead) {
+			t.Fatalf("status at head %d = %+v", h.head(t), p)
+		}
+		h.mine(t, 1)
+	}
+	h.watcher.Pass(ctx)
+	if p := h.payments(t); p.LastError != shophubv1alpha1.PaymentsReasonCursorAheadOfChain {
+		t.Fatalf("status with nothing above the position confirmed = %+v", p)
+	}
+
+	h.mine(t, 1)
+	h.watcher.Pass(ctx)
+	if p := h.payments(t); p.LastError != "" || p.ScannedThroughBlock != int64(ahead+1) {
+		t.Fatalf("status once the chain passed the position = %+v", p)
 	}
 }
