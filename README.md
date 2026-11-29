@@ -168,12 +168,8 @@ Wallet and delivers them to the owning shop's internal API (port 8081, bearer to
 uses no private key. Its position is kept per Wallet in `status.payments` and moves only after
 the shop accepted the delivery, so after an outage or restart it continues where it stopped.
 
-> **Known issues** (spec 005 T029):
-> - K-6: a Wallet that has no position yet starts at the newest confirmed block of the first
->   successful read. If the endpoint is down when a shop is created or its wallet changes,
->   payments made before that block are not read.
-> - K-9: while one shop has not accepted deliveries for more than about an hour, the other shops'
->   positions stop moving too, until that shop answers or its Wallet is gone.
+Since 0.4.2 a Wallet without a position starts just before its creation (at most 7 days back), so
+payments made while the endpoint was down are read. A shop that is down doesn't hold up the others.
 
 **Token.** `contracts/MockUSDT.sol`, deployed once by hand with Remix from the maintainer's
 MetaMask. Build, settings and address: [contracts/README.md](contracts/README.md). An empty
@@ -200,15 +196,16 @@ Only the URL's host is ever logged. A changed Secret is picked up on the next pa
 | `RPCCredentialsMissing` | the RPC Secret is missing or has no `url` |
 | `ProviderError` | the endpoint fails; retried after 12 s, backing off to 2 min |
 | `WrongChain` | the endpoint serves another chain (0.4.1); nothing is read |
-| `CursorAheadOfChain` | the stored position is above the chain head (0.4.1). Clears itself once the chain passes it; an admin can instead clear `status.payments`, and then earlier transfers are not read |
+| `CursorAheadOfChain` | the stored position is above the chain head (0.4.1). Clears itself once the chain passes it; an admin can instead clear `status.payments`: reading then restarts like for a new Wallet |
 | `ShopUnreachable` | the shop didn't accept the delivery; the position is held |
 | `Stalled` | the chain was last read more than 5 minutes ago; unpaid orders don't expire until it catches up |
 
 Known limits: the chain id is checked only on a new connection, and while the operator is down the
 condition keeps its last value.
 
-**Wallet deletion** also waits (reason `WaitingForOrders`) until the shop has rolled out and no
-order waits on the old address. Payments to it are read until then.
+**Wallet deletion** also waits (reason `WaitingForOrders`) until the shop has rolled out to
+its new Wallet (checked since 0.4.2) and no order waits on the old address.
+Payments to it are read until then.
 
 **Deleting a Shop.** The chart installs a ValidatingAdmissionPolicy (`shop-operator-shop-delete-guard`
 for release `shop-operator`) that refuses to delete a Shop in the shops namespace unless ShopHub

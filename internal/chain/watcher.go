@@ -45,6 +45,9 @@ const (
 	maxRangesPerPass = 30
 	// maxBackoff caps the wait after provider errors.
 	maxBackoff = 2 * time.Minute
+	// startMargin and maxStartLookback bound where a new Wallet's reading starts (startBlock).
+	startMargin      = 5 * time.Minute
+	maxStartLookback = 7 * 24 * time.Hour
 	// shopLabel names a Wallet's owning shop (set by ShopHub, spec 004).
 	shopLabel = "shophub.io/shop"
 )
@@ -140,7 +143,7 @@ func (w *Watcher) Pass(ctx context.Context) time.Duration {
 	// A read position above the head comes from another chain or an endpoint that was further
 	// ahead. The Wallet is reported, not left to wait silently, and stays out of the pass while its
 	// position is above the head. The error clears itself with the first advance after that;
-	// clearing status.payments instead restarts the address at the confirmed head.
+	// clearing status.payments instead restarts the address like a new Wallet (startBlock).
 	wallets = slices.DeleteFunc(wallets, func(wl shophubv1alpha1.Wallet) bool {
 		if c := cursor(&wl); c > 0 && uint64(c) > head {
 			w.mark(ctx, &wl, shophubv1alpha1.PaymentsReasonCursorAheadOfChain, fmt.Sprintf(
@@ -152,28 +155,31 @@ func (w *Watcher) Pass(ctx context.Context) time.Duration {
 		return false
 	})
 
-	// New Wallets start at the confirmed head: nothing before their creation can pay their orders.
+	// A new Wallet starts just before its creation, not at the head: the shop takes orders as soon
+	// as the Wallet is Ready, so a provider outage before this first read may already hide payments.
 	for i := range wallets {
 		if cursor(&wallets[i]) == 0 {
-			h, err := w.header(ctx, reader, headers, confirmed)
+			start, err := w.startBlock(ctx, reader, headers, &wallets[i], confirmed)
 			if err != nil {
 				w.markAll(ctx, wallets, shophubv1alpha1.PaymentsReasonProviderError, "reading a block header failed")
 				return w.fail(poll)
 			}
-			w.advance(ctx, &wallets[i], confirmed, blockTime(h))
+			w.advance(ctx, &wallets[i], start, blockTime(headers[start]))
 		}
 	}
 
-	from := confirmed + 1
-	for i := range wallets {
-		from = min(from, uint64(cursor(&wallets[i]))+1)
-	}
-
+	// Wallets nearest the head go first, and one whose shop fails is out for the rest of the pass, so
+	// a shop that is down or far behind never holds up the others. Wallets at the same position
+	// share a query.
 	failed := map[string]bool{}
-	rangeSize := w.Config.Payments.LogsBlockRange
-	for n := 0; from <= confirmed && n < maxRangesPerPass; n++ {
-		to := min(from+rangeSize-1, confirmed)
-		logs, err := reader.FilterLogs(ctx, w.query(wallets, from, to))
+	for range maxRangesPerPass {
+		group := nextGroup(wallets, failed, confirmed)
+		if len(group) == 0 {
+			break
+		}
+		from := uint64(cursor(group[0])) + 1
+		to := min(from+w.Config.Payments.LogsBlockRange-1, confirmed)
+		logs, err := reader.FilterLogs(ctx, w.query(group, from, to))
 		if err != nil {
 			w.markAll(ctx, wallets, shophubv1alpha1.PaymentsReasonProviderError, "reading transfer logs failed")
 			w.Log.Info("Reading transfer logs failed", "from", from, "to", to, "error", err.Error())
@@ -184,11 +190,7 @@ func (w *Watcher) Pass(ctx context.Context) time.Duration {
 			w.markAll(ctx, wallets, shophubv1alpha1.PaymentsReasonProviderError, "reading a block header failed")
 			return w.fail(poll)
 		}
-		for i := range wallets {
-			wl := &wallets[i]
-			if failed[wl.Name] || uint64(cursor(wl)) >= to {
-				continue
-			}
+		for _, wl := range group {
 			if err := w.deliver(ctx, reader, headers, wl, logs, to, blockTime(end)); err != nil {
 				failed[wl.Name] = true
 				w.mark(ctx, wl, shophubv1alpha1.PaymentsReasonShopUnreachable, err.Error())
@@ -196,13 +198,58 @@ func (w *Watcher) Pass(ctx context.Context) time.Duration {
 			}
 			w.advance(ctx, wl, to, blockTime(end))
 		}
-		from = to + 1
 	}
 	w.backoff = 0
-	if from <= confirmed {
+	if len(nextGroup(wallets, failed, confirmed)) > 0 {
 		return time.Second // more to catch up; keep going
 	}
 	return poll
+}
+
+// nextGroup returns the Wallets at the highest position still below the confirmed head, without
+// the ones whose shop failed in this pass.
+func nextGroup(wallets []shophubv1alpha1.Wallet, failed map[string]bool, confirmed uint64) []*shophubv1alpha1.Wallet {
+	var group []*shophubv1alpha1.Wallet
+	for i := range wallets {
+		wl := &wallets[i]
+		if failed[wl.Name] || uint64(cursor(wl)) >= confirmed {
+			continue
+		}
+		if len(group) > 0 && cursor(wl) > cursor(group[0]) {
+			group = group[:0]
+		}
+		if len(group) == 0 || cursor(wl) == cursor(group[0]) {
+			group = append(group, wl)
+		}
+	}
+	return group
+}
+
+// startBlock is a new Wallet's first position: the last confirmed block before its creation (less
+// startMargin for clock differences, at most maxStartLookback ago). The block is found by its
+// time, in about 20 header reads once per Wallet; headers[start] is then in the cache.
+func (w *Watcher) startBlock(ctx context.Context, reader Reader, headers map[uint64]*types.Header,
+	wl *shophubv1alpha1.Wallet, confirmed uint64) (uint64, error) {
+	since := wl.CreationTimestamp.Add(-startMargin)
+	if oldest := w.now().Add(-maxStartLookback); since.Before(oldest) {
+		since = oldest
+	}
+	lo, hi := uint64(0), confirmed
+	for lo < hi { // the last block not after since
+		mid := hi - (hi-lo)/2
+		h, err := w.header(ctx, reader, headers, mid)
+		if err != nil {
+			return 0, err
+		}
+		if blockTime(h).After(since) {
+			hi = mid - 1
+		} else {
+			lo = mid
+		}
+	}
+	start := max(lo, 1) // 0 means "no position yet"
+	_, err := w.header(ctx, reader, headers, start)
+	return start, err
 }
 
 // fail doubles the wait after provider errors, from the poll interval up to maxBackoff.
@@ -270,7 +317,7 @@ func (w *Watcher) wallets(ctx context.Context) ([]shophubv1alpha1.Wallet, error)
 	return out, nil
 }
 
-func (w *Watcher) query(wallets []shophubv1alpha1.Wallet, from, to uint64) ethereum.FilterQuery {
+func (w *Watcher) query(wallets []*shophubv1alpha1.Wallet, from, to uint64) ethereum.FilterQuery {
 	recipients := make([]common.Hash, 0, len(wallets))
 	for _, wl := range wallets {
 		recipients = append(recipients, common.BytesToHash(common.HexToAddress(wl.Status.Address).Bytes()))

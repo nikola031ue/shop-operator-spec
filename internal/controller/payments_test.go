@@ -75,7 +75,7 @@ var _ = Describe("Payments (spec 005)", func() {
 
 	It("D-1: keeps an old Wallet while the shop rolls out or has orders waiting on it, then releases it", func() {
 		old, _ := walletChange()
-		testShops.set(testShopName, 2)
+		testShops.set(2)
 		Expect(k8sClient.Delete(ctx, old)).To(Succeed())
 
 		Eventually(func(g Gomega) {
@@ -92,7 +92,7 @@ var _ = Describe("Payments (spec 005)", func() {
 			d.Status.Replicas, d.Status.ReadyReplicas, d.Status.AvailableReplicas, d.Status.UpdatedReplicas = 3, 3, 3, 2
 			g.Expect(k8sClient.Status().Update(ctx, d)).To(Succeed())
 		}, reasonTimeout).Should(Succeed())
-		testShops.set(testShopName, 0)
+		testShops.set(0)
 		Eventually(func(g Gomega) {
 			g.Expect(meta.FindStatusCondition(getWallet(g, old).Status.Conditions, "Ready").Message).To(ContainSubstring("rolling out"))
 		}, reasonTimeout).Should(Succeed())
@@ -104,9 +104,49 @@ var _ = Describe("Payments (spec 005)", func() {
 		}, reasonTimeout).Should(BeTrue())
 	})
 
+	It("D-1: keeps an old Wallet until the Deployment has the new address, even if it looks rolled out", func() {
+		// A shop still on the old Wallet, whose switch to the new one can't be rolled out yet.
+		old := newWallet(ns, "acme-w1", addrOld)
+		Expect(k8sClient.Create(ctx, old)).To(Succeed())
+		Expect(k8sClient.Create(ctx, newDiscordChannel(ns, "ch"))).To(Succeed())
+		markChannelReady(k8sClient, ns, "ch")
+		Expect(k8sClient.Create(ctx, newShop(ns, testShopName, old.Name, shophubv1alpha1.DatabaseStandard))).To(Succeed())
+		markCNPGReady(ns, "acme-db")
+		markDeploymentAvailable(ns, testShopName)
+		Eventually(func(g Gomega) {
+			g.Expect(readyOf(getShop(g, ns, testShopName).Status.Conditions)).To(Equal("True/Ready"))
+		}, reasonTimeout).Should(Succeed())
+		testShops.set(0)
+
+		Eventually(func(g Gomega) {
+			s := getShop(g, ns, testShopName)
+			s.Spec.WalletRef.Name = "acme-w2"
+			g.Expect(k8sClient.Update(ctx, s)).To(Succeed())
+		}, reasonTimeout).Should(Succeed())
+		Eventually(func(g Gomega) {
+			g.Expect(readyOf(getShop(g, ns, testShopName).Status.Conditions)).To(Equal("False/" + ReasonWalletNotReady))
+		}, reasonTimeout).Should(Succeed())
+		Expect(k8sClient.Delete(ctx, old)).To(Succeed())
+		Consistently(func(g Gomega) {
+			g.Expect(k8sClient.Get(ctx, keyOf(old), &shophubv1alpha1.Wallet{})).To(Succeed())
+		}, "5s").Should(Succeed())
+
+		By("releasing it once the new address is rolled out")
+		Expect(k8sClient.Create(ctx, newWallet(ns, "acme-w2", addrNew))).To(Succeed())
+		Eventually(func(g Gomega) {
+			g.Expect(envOf(getDeployment(g, ns, testShopName))["WALLET_ADDRESS"].Value).To(Equal(addrNew))
+			c := meta.FindStatusCondition(getWallet(g, old).Status.Conditions, ConditionReady)
+			g.Expect(c.Reason).To(Equal(ReasonWaitingForOrders))
+		}, reasonTimeout).Should(Succeed())
+		markDeploymentAvailable(ns, testShopName)
+		Eventually(func() bool {
+			return apierrors.IsNotFound(k8sClient.Get(ctx, keyOf(old), &shophubv1alpha1.Wallet{}))
+		}, reasonTimeout).Should(BeTrue())
+	})
+
 	It("D-1: releases an old Wallet at once when its shop is deleted", func() {
 		old, shop := walletChange()
-		testShops.set(testShopName, 5)
+		testShops.set(5)
 		Expect(k8sClient.Delete(ctx, old)).To(Succeed())
 		Eventually(func(g Gomega) {
 			g.Expect(readyOf(getWallet(g, old).Status.Conditions)).To(Equal("False/" + ReasonWaitingForOrders))
