@@ -130,6 +130,9 @@ var (
 	shopMemoryLimit   = resource.MustParse("256Mi")
 )
 
+// envWalletAddress gives a shop copy its payment address (read back by WalletAddressOf).
+const envWalletAddress = "WALLET_ADDRESS"
+
 // Unstructured field names used more than once.
 const (
 	keySpec    = "spec"
@@ -163,7 +166,7 @@ func Deployment(p ShopParams) *appsv1.Deployment {
 	replicas := shop.Spec.Availability.Replicas()
 	env := []corev1.EnvVar{
 		{Name: "SHOP_NAME", Value: shop.Spec.ShopName},
-		{Name: "WALLET_ADDRESS", Value: p.WalletAddress},
+		{Name: envWalletAddress, Value: p.WalletAddress},
 		// Forwarded headers are honoured only from the addresses of this DNS name, the Traefik
 		// pods (spec 004 FR-022, research R5). Other pods the NetworkPolicy admits (ShopHub)
 		// are not trusted, so they can't forge the client address.
@@ -243,6 +246,18 @@ func Deployment(p ShopParams) *appsv1.Deployment {
 			},
 		},
 	}
+}
+
+// WalletAddressOf returns the payment address a shop Deployment gives its copies, or "".
+func WalletAddressOf(d *appsv1.Deployment) string {
+	for _, c := range d.Spec.Template.Spec.Containers {
+		for _, e := range c.Env {
+			if e.Name == envWalletAddress {
+				return e.Value
+			}
+		}
+	}
+	return ""
 }
 
 // Service builds the ClusterIP Service in front of the shop pods (FR-008).

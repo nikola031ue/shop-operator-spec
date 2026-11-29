@@ -39,6 +39,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	shophubv1alpha1 "github.com/nikola031ue/shop-operator/api/v1alpha1"
+	"github.com/nikola031ue/shop-operator/internal/resources"
 	"github.com/nikola031ue/shop-operator/internal/shopapi"
 	"github.com/nikola031ue/shop-operator/internal/wallet"
 )
@@ -219,6 +220,9 @@ func PaymentsWatching(cfg PaymentsConfig, p *shophubv1alpha1.WalletPayments, now
 // releasable reports whether a Wallet no Shop references may go (spec 005 D-1, research R9): its
 // shop is gone or being deleted, payments are off, or the shop runs only copies without this
 // address (rollout done, D-5) and says no order waits on it. Otherwise it says why it waits.
+// "Rollout done" means the rollout to the Wallet the Shop references now: right after a wallet
+// change the Deployment still has the old address and looks finished. The Deployment is read from
+// the API server, because a cached one may predate that change.
 func (r *WalletReconciler) releasable(ctx context.Context, w *shophubv1alpha1.Wallet) (bool, string) {
 	name := w.Labels[LabelShop]
 	if name == "" || !r.Config.Payments.Enabled() {
@@ -235,8 +239,15 @@ func (r *WalletReconciler) releasable(ctx context.Context, w *shophubv1alpha1.Wa
 		return true, "" // the whole shop goes, with its orders
 	}
 	var d appsv1.Deployment
-	if err := r.Get(ctx, types.NamespacedName{Namespace: w.Namespace, Name: shop.Name}, &d); err != nil {
+	if err := r.APIReader.Get(ctx, types.NamespacedName{Namespace: w.Namespace, Name: shop.Name}, &d); err != nil {
 		return false, fmt.Sprintf("reading the shop's Deployment failed: %v", err)
+	}
+	var current shophubv1alpha1.Wallet
+	if err := r.Get(ctx, types.NamespacedName{Namespace: w.Namespace, Name: shop.Spec.WalletRef.Name}, &current); err != nil {
+		return false, fmt.Sprintf("reading the shop's Wallet %s failed: %v", shop.Spec.WalletRef.Name, err)
+	}
+	if addr := resources.WalletAddressOf(&d); current.Status.Address == "" || addr != current.Status.Address {
+		return false, fmt.Sprintf("the shop is not rolled out to Wallet %s yet; a copy may take orders to this address", current.Name)
 	}
 	if RolloutInProgress(&d, shop.Spec.Availability.Replicas()) {
 		return false, "the shop is still rolling out; a copy may take orders to this address"

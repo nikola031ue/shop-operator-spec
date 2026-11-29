@@ -3,6 +3,7 @@ package chain
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
@@ -89,13 +90,32 @@ type recordingReader struct {
 	Reader
 	mu     sync.Mutex
 	ranges [][2]uint64
+	// failing makes that call fail, as a provider outage does.
+	failing string
 }
 
 func (r *recordingReader) FilterLogs(ctx context.Context, q ethereum.FilterQuery) ([]types.Log, error) {
+	if r.failing == "logs" {
+		return nil, errors.New("provider down")
+	}
 	r.mu.Lock()
 	r.ranges = append(r.ranges, [2]uint64{q.FromBlock.Uint64(), q.ToBlock.Uint64()})
 	r.mu.Unlock()
 	return r.Reader.FilterLogs(ctx, q)
+}
+
+func (r *recordingReader) BlockNumber(ctx context.Context) (uint64, error) {
+	if r.failing == "head" {
+		return 0, errors.New("provider down")
+	}
+	return r.Reader.BlockNumber(ctx)
+}
+
+func (r *recordingReader) HeaderByNumber(ctx context.Context, n *big.Int) (*types.Header, error) {
+	if r.failing == "header" {
+		return nil, errors.New("provider down")
+	}
+	return r.Reader.HeaderByNumber(ctx, n)
 }
 
 type harness struct {
@@ -124,9 +144,12 @@ func newHarness(t *testing.T, rangeSize uint64, withRPCSecret bool) *harness {
 		t.Fatal(err)
 	}
 	wl := &shophubv1alpha1.Wallet{
-		ObjectMeta: metav1.ObjectMeta{Name: "acme-w1", Namespace: testNS, Labels: map[string]string{"shophub.io/shop": "acme"}},
-		Spec:       shophubv1alpha1.WalletSpec{Address: shopAddrText},
-		Status:     shophubv1alpha1.WalletStatus{Address: shopAddrText},
+		ObjectMeta: metav1.ObjectMeta{Name: "acme-w1", Namespace: testNS, Labels: map[string]string{"shophub.io/shop": "acme"},
+			// Later than every block these tests mine before they need an old one, so reading
+			// starts at the confirmed head; tests of the starting point set it themselves.
+			CreationTimestamp: metav1.NewTime(time.Now().Add(365 * 24 * time.Hour))},
+		Spec:   shophubv1alpha1.WalletSpec{Address: shopAddrText},
+		Status: shophubv1alpha1.WalletStatus{Address: shopAddrText},
 	}
 	objects := []client.Object{wl, &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{Name: "acme-internal", Namespace: testNS},
@@ -449,5 +472,263 @@ func TestWatcherClearsAReadPositionAboveTheHeadOnceTheChainPassesIt(t *testing.T
 	h.watcher.Pass(ctx)
 	if p := h.payments(t); p.LastError != "" || p.ScannedThroughBlock != int64(ahead+1) {
 		t.Fatalf("status once the chain passed the position = %+v", p)
+	}
+}
+
+// setCreated moves the Wallet's creation time.
+func (h *harness) setCreated(t *testing.T, at time.Time) {
+	t.Helper()
+	ctx := context.Background()
+	var wl shophubv1alpha1.Wallet
+	if err := h.k8s.Get(ctx, h.wallet, &wl); err != nil {
+		t.Fatal(err)
+	}
+	wl.CreationTimestamp = metav1.NewTime(at)
+	if err := h.k8s.Update(ctx, &wl); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// headTime is the time of the newest block.
+func (h *harness) headTime(t *testing.T) time.Time {
+	t.Helper()
+	hd, err := h.a.client.HeaderByNumber(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return blockTime(hd)
+}
+
+// later mines one block that far after the newest one.
+func (h *harness) later(t *testing.T, by time.Duration) {
+	t.Helper()
+	if err := h.a.client.Client().Call(nil, "evm_increaseTime", int(by.Seconds())); err != nil {
+		t.Fatal(err)
+	}
+	h.mine(t, 1)
+}
+
+// SC-004 on a new Wallet (K-6): the provider is down from the Wallet's creation until after a
+// payment, so the first read comes late; it still starts before the creation and loses nothing.
+func TestWatcherStartsANewWalletBeforeItsCreation(t *testing.T) {
+	h := newHarness(t, 10, false)
+	ctx := context.Background()
+	h.mine(t, 3)
+	before := h.head(t)
+	h.later(t, time.Hour)
+	h.setCreated(t, h.headTime(t))
+	h.watcher.Now = func() time.Time { return h.headTime(t) }
+
+	h.watcher.Pass(ctx) // no RPC Secret: nothing can be read
+	tx := h.pay(t, 11_000_000)
+	h.mine(t, 50)
+	if err := h.k8s.Create(ctx, &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "shop-operator-rpc", Namespace: operatorNS},
+		Data:       map[string][]byte{"url": []byte(h.a.endpoint)},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	h.watcher.Pass(ctx)
+
+	if got := h.shop.transfers(); len(got) != 1 || got[0].Tx != tx.Hex() {
+		t.Fatalf("transfers = %+v, want %s", got, tx.Hex())
+	}
+	if p := h.payments(t); p.ScannedThroughBlock != int64(h.head(t)-3) {
+		t.Fatalf("status = %+v", p)
+	}
+	h.reader.mu.Lock()
+	defer h.reader.mu.Unlock()
+	if first := h.reader.ranges[0][0]; first != before+1 {
+		t.Fatalf("reading started at block %d, want %d (right after the last block before the creation)", first, before+1)
+	}
+}
+
+// An old Wallet read for the first time (or after status.payments was cleared) goes back at most
+// maxStartLookback, so it can't use up the provider's quota.
+func TestWatcherStartsAtMostTheLookbackAgo(t *testing.T) {
+	h := newHarness(t, 10, true)
+	ctx := context.Background()
+	h.setCreated(t, time.Unix(1, 0))
+	h.mine(t, 3)
+	h.later(t, maxStartLookback+time.Hour)
+	tooOld := h.head(t) - 1
+	h.mine(t, 20)
+	h.watcher.Now = func() time.Time { return h.headTime(t) }
+
+	h.watcher.Pass(ctx)
+
+	if first := h.reader.ranges[0][0]; first != tooOld+1 {
+		t.Fatalf("reading started at block %d, want %d", first, tooOld+1)
+	}
+}
+
+// A second shop and Wallet next to the harness's own.
+func (h *harness) addShop(t *testing.T, name, address string) (*fakeShop, func() shophubv1alpha1.WalletPayments) {
+	t.Helper()
+	ctx := context.Background()
+	wl := &shophubv1alpha1.Wallet{
+		ObjectMeta: metav1.ObjectMeta{Name: name + "-w1", Namespace: testNS, Labels: map[string]string{"shophub.io/shop": name},
+			CreationTimestamp: metav1.NewTime(time.Now().Add(365 * 24 * time.Hour))},
+		Spec:   shophubv1alpha1.WalletSpec{Address: address},
+		Status: shophubv1alpha1.WalletStatus{Address: address},
+	}
+	if err := h.k8s.Create(ctx, wl); err != nil {
+		t.Fatal(err)
+	}
+	wl.Status.Address = address
+	if err := h.k8s.Status().Update(ctx, wl); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.k8s.Create(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name + "-internal", Namespace: testNS},
+		Data: map[string][]byte{"token": []byte(shopToken)}}); err != nil {
+		t.Fatal(err)
+	}
+	shop := newFakeShop(t)
+	c := shopapi.NewHTTPClient()
+	c.BaseURL = func(s shopapi.Shop) string {
+		if s.Name == name {
+			return shop.server.URL
+		}
+		return h.shop.server.URL
+	}
+	h.watcher.Shops = c
+	return shop, func() shophubv1alpha1.WalletPayments {
+		var got shophubv1alpha1.Wallet
+		if err := h.k8s.Get(ctx, ktypes.NamespacedName{Namespace: testNS, Name: name + "-w1"}, &got); err != nil {
+			t.Fatal(err)
+		}
+		return *got.Status.Payments
+	}
+}
+
+const otherAddr = "0xfB6916095ca1df60bB79Ce92cE3Ea74c37c5d359"
+
+// K-9: a shop that has failed for longer than one pass reads (300 blocks) holds up no other shop,
+// doesn't make the watcher hurry, and catches up completely once it answers.
+func TestWatcherKeepsOtherShopsGoingWhileOneFailsForLong(t *testing.T) {
+	h := newHarness(t, 10, true)
+	ctx := context.Background()
+	broken, brokenPayments := h.addShop(t, "broken", otherAddr)
+	h.mine(t, 5)
+	h.watcher.Pass(ctx)
+	stuck := brokenPayments().ScannedThroughBlock
+
+	broken.fail = true
+	other := common.HexToAddress(otherAddr)
+	lost := h.a.send(t, 1, &h.token, h.tok.pack(t, "transfer", other, big.NewInt(3_000_000))).TxHash
+	for range 10 {
+		h.mine(t, 50)
+		h.watcher.Pass(ctx)
+	}
+	tx := h.pay(t, 11_000_000)
+	h.mine(t, 3)
+	if wait := h.watcher.Pass(ctx); wait != h.watcher.Config.Payments.PollInterval {
+		t.Fatalf("the next pass is in %s although only a failing shop is behind", wait)
+	}
+	if got := h.shop.transfers(); len(got) != 1 || got[0].Tx != tx.Hex() {
+		t.Fatalf("the healthy shop got %+v, want %s", got, tx.Hex())
+	}
+	if p := h.payments(t); p.ScannedThroughBlock != int64(h.head(t)-3) || p.LastError != "" {
+		t.Fatalf("healthy status = %+v at head %d", p, h.head(t))
+	}
+	if p := brokenPayments(); p.ScannedThroughBlock != stuck || p.LastError != shophubv1alpha1.PaymentsReasonShopUnreachable {
+		t.Fatalf("broken status = %+v, want position %d", p, stuck)
+	}
+
+	broken.fail = false
+	for range 5 {
+		h.watcher.Pass(ctx)
+	}
+	if got := broken.transfers(); len(got) != 1 || got[0].Tx != lost.Hex() {
+		t.Fatalf("the broken shop got %+v after recovery, want %s", got, lost.Hex())
+	}
+	if p := brokenPayments(); p.ScannedThroughBlock != int64(h.head(t)-3) || p.LastError != "" {
+		t.Fatalf("broken status after recovery = %+v", p)
+	}
+}
+
+// A shop that answers again after a long outage catches up over several passes; the others get
+// their payments in the first of them.
+func TestWatcherReadsTheHeadBeforeALongCatchUp(t *testing.T) {
+	h := newHarness(t, 2, true) // 60 blocks per pass
+	ctx := context.Background()
+	slow, slowPayments := h.addShop(t, "slow", otherAddr)
+	h.mine(t, 5)
+	h.watcher.Pass(ctx)
+	slow.fail = true
+	for range 6 {
+		h.mine(t, 50)
+		h.watcher.Pass(ctx)
+	}
+	slow.fail = false
+	tx := h.pay(t, 11_000_000)
+	h.mine(t, 3)
+
+	if wait := h.watcher.Pass(ctx); wait != time.Second {
+		t.Fatalf("the next pass is in %s, want 1s while a shop catches up", wait)
+	}
+	if got := h.shop.transfers(); len(got) != 1 || got[0].Tx != tx.Hex() {
+		t.Fatalf("transfers = %+v, want %s", got, tx.Hex())
+	}
+	if p := slowPayments(); p.ScannedThroughBlock >= int64(h.head(t)-3) {
+		t.Fatalf("the slow shop already caught up (%+v): this test proves nothing", p)
+	}
+}
+
+// G-6: a restarted operator (a new Watcher) resumes from the stored position.
+func TestWatcherResumesFromTheStoredPositionAfterARestart(t *testing.T) {
+	h := newHarness(t, 10, true)
+	ctx := context.Background()
+	h.mine(t, 5)
+	h.watcher.Pass(ctx)
+	tx := h.pay(t, 11_000_000)
+	h.mine(t, 100)
+
+	old := h.watcher
+	restarted := &Watcher{Client: old.Client, APIReader: old.APIReader, Shops: old.Shops, Log: old.Log,
+		Config: old.Config, Dial: old.Dial}
+	restarted.Pass(ctx)
+
+	if got := h.shop.transfers(); len(got) != 1 || got[0].Tx != tx.Hex() {
+		t.Fatalf("transfers = %+v, want %s", got, tx.Hex())
+	}
+	if p := h.payments(t); p.ScannedThroughBlock != int64(h.head(t)-3) {
+		t.Fatalf("status = %+v", p)
+	}
+}
+
+// G-7: a provider that fails after it worked holds the position, whichever call fails, and the
+// payment made meanwhile is delivered once it works again.
+func TestWatcherHoldsThePositionWhileTheProviderFails(t *testing.T) {
+	for _, call := range []string{"head", "logs", "header"} {
+		t.Run(call, func(t *testing.T) {
+			h := newHarness(t, 10, true)
+			ctx := context.Background()
+			h.mine(t, 5)
+			h.watcher.Pass(ctx)
+			before := h.payments(t).ScannedThroughBlock
+
+			h.reader.failing = call
+			tx := h.pay(t, 11_000_000)
+			h.mine(t, 20)
+			for i := range 2 {
+				poll := h.watcher.Config.Payments.PollInterval
+				if wait := h.watcher.Pass(ctx); wait != poll*time.Duration(i+1) {
+					t.Fatalf("failing pass %d: next pass in %s", i, wait)
+				}
+			}
+			if p := h.payments(t); p.ScannedThroughBlock != before || p.LastError != shophubv1alpha1.PaymentsReasonProviderError {
+				t.Fatalf("status while the provider fails = %+v (position was %d)", p, before)
+			}
+
+			h.reader.failing = ""
+			h.watcher.Pass(ctx)
+			if got := h.shop.transfers(); len(got) != 1 || got[0].Tx != tx.Hex() {
+				t.Fatalf("transfers = %+v, want %s", got, tx.Hex())
+			}
+			if p := h.payments(t); p.ScannedThroughBlock != int64(h.head(t)-3) || p.LastError != "" {
+				t.Fatalf("status after recovery = %+v", p)
+			}
+		})
 	}
 }
