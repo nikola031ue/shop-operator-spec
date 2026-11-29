@@ -6,11 +6,12 @@ running infrastructure:
 | Kind | What the operator does |
 |------|------------------------|
 | `Shop` | Runs the shop application (2 replicas for `standard`, 3 for `high` availability), a ClusterIP Service, and a PostgreSQL (CloudNativePG, `database: standard`) or Redis (OT redis-operator, `database: light`) database. Passes the shop name, wallet address and database connection to the app. Deleting the Shop deletes all of it, including the data. |
-| `Wallet` | Registers an Ethereum Sepolia address you own (`spec.address`), or generates a new account when `spec.address` is omitted. Fully offline: no blockchain node is contacted. |
+| `Wallet` | Registers an Ethereum Sepolia address you own (`spec.address`), or generates a new account when `spec.address` is omitted. Creating one contacts no blockchain node. Since 0.4.0 the [payment watcher](#payments) reads the mUSDT transfers to its address. |
 | `DiscordChannel` | Creates a text channel and webhook on the project Discord server and stores the webhook URL in a Secret. Deleting the resource deletes the channel. |
 
 Specification, plan and contracts: `shophub-specs/specs/002-shop-operator` (API reference:
-`contracts/crds.md`). The operator is installed by the `shop-operator` Helm chart in
+`contracts/crds.md`). Payments: `specs/005-crypto-payments`
+(`contracts/operator.md`). The operator is installed by the `shop-operator` Helm chart in
 `helm-charts`, deployed from `kube-state`.
 
 > Until feature 3 ships the real Shop application, Shops run a configurable placeholder image
@@ -66,6 +67,8 @@ values never appear in the Shop, its status or the operator log.
 | `REDIS_URL` | – | ✓ | `redis://<shop>-redis.<namespace>.svc:6379` (no credentials) |
 | `ADMIN_PASSWORD` | ✓ | ✓ | Secret `<shop>-admin`, key `password` (since 0.2.0) |
 | `REDIS_PASSWORD` | – | ✓ | Secret `<shop>-redis-auth` (since 0.2.0; `<shop>-redis-auth-<n>` after a recovery, 0.2.1), key `password` |
+| `TOKEN_ADDRESS`, `CHAIN_ID`, `EXPLORER_TX_URL`, `ORDER_PAYMENT_MINUTES` | ✓ | ✓ | the `--payments-…` flags (since 0.4.0) |
+| `INTERNAL_TOKEN`, `INTERNAL_PORT` | ✓ | ✓ | Secret `<shop>-internal`, key `token`; 8081 (since 0.4.0) |
 
 The app listens on port 80; readiness is a TCP check on that port. Pods get memory request
 128Mi / limit 256Mi, and the sysctl `net.ipv4.ip_unprivileged_port_start=0`, so a non-root app
@@ -157,6 +160,59 @@ Funds sent to the old address stay unreachable.
 Without these, the operator still runs. DiscordChannels report `DiscordCredentialsMissing`,
 and the token Secret is re-checked every minute.
 
+## Payments
+
+Since 0.4.0 (spec 005). One leader-elected watcher reads the mUSDT `Transfer` events to every
+Wallet and delivers them to the owning shop's internal API (port 8081, bearer token from
+`<shop>-internal`). It reads only up to 6 blocks behind the head, at most 10 blocks per query, and
+uses no private key. Its position is kept per Wallet in `status.payments` and moves only after
+the shop accepted the delivery, so after an outage or restart it continues where it stopped.
+
+> **Known issue:** a Wallet that has no position yet starts at the newest confirmed block of the
+> first successful read. If the endpoint is down when a shop is created or its wallet changes,
+> payments made before that block are not read (spec 005 T029, K-6).
+
+**Token.** `contracts/MockUSDT.sol`, deployed once by hand with Remix from the maintainer's
+MetaMask. Build, settings and address: [contracts/README.md](contracts/README.md). An empty
+`--payments-token-address` turns payments off.
+
+**RPC Secret** (once per cluster, by hand: the URL carries an API key). The endpoint must serve
+the chain in `--payments-chain-id`:
+
+```bash
+read -rs RPC_URL   # paste the endpoint, nothing is echoed
+kubectl create secret generic shop-operator-rpc -n shop-operator-system --from-literal=url="$RPC_URL"
+unset RPC_URL
+```
+
+Only the URL's host is ever logged. A changed Secret is picked up on the next pass.
+
+**`PaymentsWatching`** on every Wallet says whether payments to it are being read:
+
+| Reason | Meaning |
+|--------|---------|
+| `Watching` | read up to date (the only `True`) |
+| `Starting` | not read yet |
+| `TokenNotConfigured` | payments are off |
+| `RPCCredentialsMissing` | the RPC Secret is missing or has no `url` |
+| `ProviderError` | the endpoint fails; retried after 12 s, backing off to 2 min |
+| `WrongChain` | the endpoint serves another chain (0.4.1); nothing is read |
+| `CursorAheadOfChain` | the stored position is above the chain head (0.4.1). Clears itself once the chain passes it; an admin can instead clear `status.payments`, and then earlier transfers are not read |
+| `ShopUnreachable` | the shop didn't accept the delivery; the position is held |
+| `Stalled` | the chain was last read more than 5 minutes ago; unpaid orders don't expire until it catches up |
+
+Known limits: the chain id is checked only on a new connection, and while the operator is down the
+condition keeps its last value.
+
+**Wallet deletion** also waits (reason `WaitingForOrders`) until the shop has rolled out and no
+order waits on the old address. Payments to it are read until then.
+
+**Deleting a Shop.** The chart installs a ValidatingAdmissionPolicy (`shop-operator-shop-delete-guard`
+for release `shop-operator`) that refuses to delete a Shop in the shops namespace unless ShopHub
+marked it with `shophub.io/delete-requested: "true"`. ShopHub 0.3.0 does that, so delete shops in
+its panel. Kubernetes' namespace controller and garbage collector are exempt. Chart value
+`shopDeleteGuard.enabled`; needs Kubernetes 1.30+.
+
 ## Configuration
 
 | Flag | Chart value | Default | Meaning |
@@ -173,6 +229,15 @@ and the token Secret is re-checked every minute.
 | `--shophub-namespace` | `shophubNamespace` | `shophub` | ShopHub namespace; the Shop NetworkPolicy admits the ShopHub app pods there |
 | `--shophub-pod-selector` | `shophubPodLabels` | `app.kubernetes.io/name=shophub,app.kubernetes.io/instance=shophub` | Labels of the ShopHub app pods; only they are admitted from the ShopHub namespace |
 | `--trusted-proxy-host` | `trustedProxyHost` | `traefik-proxies.traefik.svc.cluster.local` | Passed to the shop app as `TRUSTED_PROXY_HOST`: forwarded headers count only from the addresses this name resolves to (the Traefik pods). Empty trusts no proxy |
+| `--payments-token-address` | `payments.tokenAddress` | `""` | mUSDT contract; empty turns payments off |
+| `--payments-chain-id` | `payments.chainId` | `11155111` | Chain the RPC endpoint must serve |
+| `--payments-confirmations` | `payments.confirmations` | `6` | Blocks that must follow a transfer's block |
+| `--payments-poll-interval` | `payments.pollInterval` | `12s` | Time between passes |
+| `--payments-logs-block-range` | `payments.logsBlockRange` | `10` | Most blocks one log query covers |
+| `--payments-order-minutes` | `payments.orderPaymentMinutes` | `30` | Payment window of an order |
+| `--payments-explorer-tx-url` | `payments.explorerTxUrl` | `https://sepolia.etherscan.io/tx/` | Prefix of transaction links |
+| `--payments-rpc-secret` | `payments.rpcSecretName` | `shop-operator-rpc` | RPC Secret (key `url`) in the operator namespace |
+| `--payments-stall-after` | `payments.stallAfter` | `5m` | Read lag that reports `Stalled` |
 
 ### Namespaces and permissions (0.3.0)
 
@@ -189,7 +254,7 @@ The operator has no cluster-wide permissions:
 Shops, Wallets and DiscordChannels in any other namespace are ignored. Each Shop gets two more
 owned children: an Ingress for `<shop>.<shop-domain>` (no `tls` block; the entry point's default
 certificate covers it) and a NetworkPolicy that admits TCP 80 only from the entry point and
-ShopHub namespaces.
+ShopHub namespaces, and TCP 8081 only from the operator's pods (since 0.4.0).
 
 Database operators are detected at startup. On a cluster without CloudNativePG or the OT
 redis-operator the operator still starts, and Shops that need the missing database report
@@ -210,6 +275,8 @@ hack/fetch-crds.sh        # refresh upstream CNPG/Redis CRDs in test/crds (pinne
 - `internal/wallet` — offline key generation and EIP-55 checks
 - `internal/resources` — pure builders for the shop's child objects
 - `internal/discord` — minimal Discord REST client
+- `internal/chain` — payment watcher (tests run on Anvil in Docker, never on Sepolia)
+- `internal/shopapi` — client of the shops' internal API
 - `internal/controller` — the three reconcilers (envtest specs alongside)
 
 ## Releases
