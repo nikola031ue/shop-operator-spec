@@ -109,6 +109,13 @@ func main() {
 		"Labels (k=v,...) of the ShopHub app pods; only they are admitted from --shophub-namespace.")
 	flag.StringVar(&cfg.TrustedProxyHost, "trusted-proxy-host", "traefik-proxies.traefik.svc.cluster.local",
 		"DNS name whose addresses are the only proxies the shop app trusts (TRUSTED_PROXY_HOST).")
+	// Spec 006 (operator 0.5.0): per-Shop dashboard and alert route, metrics and traces of shops.
+	var dashboardTemplate string
+	flag.StringVar(&dashboardTemplate, "dashboard-template", "/etc/shop-operator/dashboard.json",
+		"File with the per-Shop dashboard template; a missing file means no dashboards.")
+	flag.StringVar(&cfg.MonitoringNamespace, "monitoring-namespace", "monitoring",
+		"Namespace of Prometheus, the only peer admitted on a shop's metrics port; empty admits nobody.")
+	flag.StringVar(&cfg.OTLPEndpoint, "otlp-endpoint", "", "Trace endpoint passed to shops; empty turns traces off.")
 	// Spec 005 (operator 0.4.0): payments and the chain watcher.
 	flag.StringVar(&cfg.OperatorPodSelector, "operator-pod-selector",
 		"app.kubernetes.io/name=shop-operator,app.kubernetes.io/instance=shop-operator",
@@ -218,6 +225,13 @@ func main() {
 		os.Exit(1)
 	}
 
+	if b, err := os.ReadFile(dashboardTemplate); err == nil {
+		cfg.DashboardTemplate = string(b)
+	} else {
+		setupLog.Info("No dashboard template; shops get no dashboard",
+			"file", dashboardTemplate, "reason", err.Error())
+	}
+
 	restCfg := ctrl.GetConfigOrDie()
 	mgr, err := ctrl.NewManager(restCfg, ctrl.Options{
 		Scheme:                 scheme,
@@ -254,7 +268,8 @@ func main() {
 		setupLog.Error(err, "Failed to discover database kinds")
 		os.Exit(1)
 	}
-	setupLog.Info("Database kinds", "postgres", dbKinds.Postgres, "redis", dbKinds.Redis)
+	setupLog.Info("Database kinds", "postgres", dbKinds.Postgres, "redis", dbKinds.Redis,
+		"alertmanagerConfig", dbKinds.Alerts)
 	setupLog.Info("Scope", "watchNamespace", cfg.WatchNamespace, "operatorNamespace", cfg.OperatorNamespace())
 
 	if err := controller.SetupIndexes(context.Background(), mgr); err != nil {

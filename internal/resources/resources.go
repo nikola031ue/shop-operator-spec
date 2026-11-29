@@ -106,6 +106,11 @@ type ShopParams struct {
 	InternalSecretUID   string
 	OperatorNamespace   string
 	OperatorPodLabels   map[string]string
+
+	// Monitoring (spec 006). MonitoringNamespace is where Prometheus runs, the only peer admitted on
+	// MetricsPort; empty admits nobody. OTLPEndpoint receives traces; empty turns them off.
+	MonitoringNamespace string
+	OTLPEndpoint        string
 }
 
 // redisSecretName returns the Redis password Secret to reference.
@@ -133,10 +138,14 @@ var (
 // envWalletAddress gives a shop copy its payment address (read back by WalletAddressOf).
 const envWalletAddress = "WALLET_ADDRESS"
 
+// nameShop is the shop app: label value, container, trace service and alert label.
+const nameShop = "shop"
+
 // Unstructured field names used more than once.
 const (
 	keySpec    = "spec"
 	keyStorage = "storage"
+	keyName    = "name"
 )
 
 // RedisStorageSize is the PVC size of a light shop's Redis (003 research R3).
@@ -149,7 +158,7 @@ func secretEnv(name, secret string) corev1.EnvVar {
 }
 
 func selectorLabels(shop *shophubv1alpha1.Shop) map[string]string {
-	return map[string]string{LabelName: "shop", LabelInstance: shop.Name}
+	return map[string]string{LabelName: nameShop, LabelInstance: shop.Name}
 }
 
 func merge(ms ...map[string]string) map[string]string {
@@ -183,6 +192,14 @@ func Deployment(p ShopParams) *appsv1.Deployment {
 	}
 	if p.TokenAddress != "" {
 		env = append(env, corev1.EnvVar{Name: "TOKEN_ADDRESS", Value: p.TokenAddress})
+	}
+	// Spec 006 contracts/operator.md "Shop pods". Shops before 0.4.0 ignore METRICS_PORT.
+	env = append(env, corev1.EnvVar{Name: "METRICS_PORT", Value: strconv.Itoa(MetricsPort)})
+	if p.OTLPEndpoint != "" {
+		env = append(env,
+			corev1.EnvVar{Name: "OTEL_EXPORTER_OTLP_ENDPOINT", Value: p.OTLPEndpoint},
+			corev1.EnvVar{Name: "OTEL_SERVICE_NAME", Value: nameShop},
+			corev1.EnvVar{Name: "OTEL_RESOURCE_ATTRIBUTES", Value: "shop=" + shop.Name})
 	}
 	annotations := map[string]string{
 		AnnotationAdminSecretUID:    p.AdminSecretUID,
@@ -224,11 +241,12 @@ func Deployment(p ShopParams) *appsv1.Deployment {
 						{Name: "net.ipv4.ip_unprivileged_port_start", Value: "0"},
 					}},
 					Containers: []corev1.Container{{
-						Name:  "shop",
+						Name:  nameShop,
 						Image: p.Image,
 						Ports: []corev1.ContainerPort{
 							{Name: "http", ContainerPort: HTTPPort, Protocol: corev1.ProtocolTCP},
 							{Name: "internal", ContainerPort: InternalPort, Protocol: corev1.ProtocolTCP},
+							{Name: "metrics", ContainerPort: MetricsPort, Protocol: corev1.ProtocolTCP},
 						},
 						Env: env,
 						ReadinessProbe: &corev1.Probe{ProbeHandler: corev1.ProbeHandler{
@@ -317,7 +335,7 @@ func Redis(shop *shophubv1alpha1.Shop, labels map[string]string, secretName stri
 					"requests": map[string]any{"cpu": "50m", "memory": "64Mi"},
 					"limits":   map[string]any{"memory": "128Mi"},
 				},
-				"redisSecret": map[string]any{"name": secretName, "key": PasswordKey},
+				"redisSecret": map[string]any{keyName: secretName, "key": PasswordKey},
 			},
 			keyStorage: map[string]any{
 				"keepAfterDelete": false,

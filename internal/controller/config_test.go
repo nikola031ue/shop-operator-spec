@@ -71,6 +71,9 @@ var _ = Describe("Config.Validate (FR-007, spec 004)", func() {
 		Entry("bad shophub pod selector", func(c *Config) { c.ShopHubPodSelector = "app in (a)" }, "--shophub-pod-selector"),
 		Entry("CIDR as proxy host", func(c *Config) { c.TrustedProxyHost = "10.244.0.0/16" }, "--trusted-proxy-host"),
 		Entry("no operator pod selector", func(c *Config) { c.OperatorPodSelector = "" }, "--operator-pod-selector"),
+		Entry("bad monitoring namespace", func(c *Config) { c.MonitoringNamespace = "a.b" }, "--monitoring-namespace"),
+		Entry("trace endpoint without a scheme", func(c *Config) { c.OTLPEndpoint = "tempo:4318" }, "--otlp-endpoint"),
+		Entry("trace endpoint with credentials", func(c *Config) { c.OTLPEndpoint = "http://u:p@tempo:4318" }, "--otlp-endpoint"),
 		Entry("bad token address", func(c *Config) { c.Payments.TokenAddress = "0x123" }, "--payments-token-address"),
 		Entry("token checksum typo", func(c *Config) {
 			c.Payments.TokenAddress = "0xdF8d5dEb736EBC79f7e99C4c90975d4b8f8d80e2"
@@ -109,6 +112,9 @@ var _ = Describe("Config.Validate (FR-007, spec 004)", func() {
 				Expect(bo.Label.String()).To(Equal(LabelManagedBy + "=" + ManagedByValue))
 				Expect(bo.Namespaces).To(HaveLen(2))
 				Expect(bo.Namespaces).To(HaveKey("shop-operator-system"))
+			case *corev1.ConfigMap: // dashboards (spec 006): only ours, only in the shops namespace
+				Expect(bo.Label.String()).To(Equal(LabelManagedBy + "=" + ManagedByValue))
+				Expect(bo.Namespaces).To(BeEmpty())
 			case *shophubv1alpha1.DiscordChannel:
 				Expect(bo.Namespaces).To(HaveLen(2))
 				Expect(bo.Namespaces).To(HaveKey("shop-operator-system"))
@@ -116,7 +122,7 @@ var _ = Describe("Config.Validate (FR-007, spec 004)", func() {
 				Fail("unexpected ByObject entry")
 			}
 		}
-		Expect(opts.ByObject).To(HaveLen(2))
+		Expect(opts.ByObject).To(HaveLen(3))
 	})
 })
 
@@ -124,7 +130,7 @@ var _ = Describe("DetectDatabaseKinds (research R5)", func() {
 	It("reports both kinds when the upstream CRDs are installed", func() {
 		k, err := DetectDatabaseKinds(cfg)
 		Expect(err).NotTo(HaveOccurred())
-		Expect(k).To(Equal(DatabaseKinds{Postgres: true, Redis: true}))
+		Expect(k).To(Equal(DatabaseKinds{Postgres: true, Redis: true, Alerts: true}))
 	})
 
 	It("reports neither kind, without error, on a cluster without the database operators", func() {

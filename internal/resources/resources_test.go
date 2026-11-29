@@ -47,7 +47,7 @@ func shop(avail shophubv1alpha1.Availability, db shophubv1alpha1.DatabaseType) *
 }
 
 var owner = map[string]string{
-	"app.kubernetes.io/managed-by": "shop-operator", "shophub.io/owner": tOwner, "shophub.io/shop": tShop,
+	tManagedBy: tOperator, tOwnerLabel: tOwner, tShopLabel: tShop,
 }
 
 func params(s *shophubv1alpha1.Shop) ShopParams {
@@ -155,8 +155,8 @@ func TestLabelsAndSelector(t *testing.T) {
 			t.Fatalf("pod template must carry selector label %s", k)
 		}
 	}
-	p.Labels["shophub.io/owner"] = "changed"
-	if Deployment(p).Spec.Selector.MatchLabels["shophub.io/owner"] != "" {
+	p.Labels[tOwnerLabel] = "changed"
+	if Deployment(p).Spec.Selector.MatchLabels[tOwnerLabel] != "" {
 		t.Fatal("owner labels must not be part of the (immutable) selector")
 	}
 }
@@ -185,7 +185,7 @@ func TestDatabaseBuilders(t *testing.T) {
 		t.Fatalf("redis image %q", img)
 	}
 	for _, u := range []*unstructured.Unstructured{c, r} {
-		if u.GetLabels()["shophub.io/shop"] != tShop {
+		if u.GetLabels()[tShopLabel] != tShop {
 			t.Fatalf("%s must carry owner labels", u.GetKind())
 		}
 	}
@@ -375,7 +375,7 @@ func TestDeploymentPaymentsWiring(t *testing.T) {
 	if env["INTERNAL_TOKEN"].Value != "" || ref == nil || ref.SecretKeyRef.Name != tShop+"-internal" || ref.SecretKeyRef.Key != "token" {
 		t.Fatalf("INTERNAL_TOKEN must come from Secret %s-internal key token: %+v", tShop, env["INTERNAL_TOKEN"])
 	}
-	if len(c.Ports) != 2 || c.Ports[1].Name != "internal" || c.Ports[1].ContainerPort != InternalPort {
+	if len(c.Ports) != 3 || c.Ports[1].Name != "internal" || c.Ports[1].ContainerPort != InternalPort {
 		t.Fatalf("container ports = %+v", c.Ports)
 	}
 	if d.Spec.Template.Annotations[AnnotationInternalSecretUID] != "uid-1" {

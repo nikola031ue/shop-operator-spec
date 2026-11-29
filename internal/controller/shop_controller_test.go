@@ -86,6 +86,7 @@ func markDeploymentAvailable(ns, name string) {
 	}, reasonTimeout).Should(Succeed())
 }
 
+//nolint:unparam // every standard Shop fixture is "acme"; kept as a parameter for clarity.
 func markCNPGReady(ns, name string) {
 	GinkgoHelper()
 	Eventually(func(g Gomega) {
@@ -235,7 +236,8 @@ var _ = Describe("Shop reconciler (US1)", func() {
 		Expect(ing.Spec.Rules[0].HTTP.Paths[0].Backend.Service.Name).To(Equal(testShopName))
 		Expect(ing.Spec.TLS).To(BeEmpty())
 		Expect(np.Spec.PodSelector.MatchLabels).To(HaveKeyWithValue("app.kubernetes.io/instance", testShopName))
-		Expect(np.Spec.Ingress).To(HaveLen(2)) // spec 005: the internal port rule
+		Expect(np.Spec.Ingress).To(HaveLen(3)) // spec 005: the internal port rule; spec 006: the metrics port rule
+		Expect(np.Spec.Ingress[2].From[0].NamespaceSelector.MatchLabels).To(HaveKeyWithValue("kubernetes.io/metadata.name", testConfig.MonitoringNamespace))
 		Expect(np.Spec.Ingress[1].From).To(HaveLen(1))
 		Expect(np.Spec.Ingress[1].From[0].NamespaceSelector.MatchLabels).To(HaveKeyWithValue("kubernetes.io/metadata.name", testConfig.OperatorNamespace()))
 		Expect(np.Spec.Ingress[1].Ports[0].Port.IntValue()).To(Equal(8081))

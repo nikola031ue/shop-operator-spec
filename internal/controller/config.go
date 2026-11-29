@@ -76,6 +76,12 @@ type Config struct {
 	// only peers the Shop NetworkPolicy admits on the internal port (spec 005 research R4).
 	OperatorPodSelector string
 
+	// Monitoring (spec 006). DashboardTemplate is the per-Shop dashboard's JSON (empty: no dashboards),
+	// MonitoringNamespace is where Prometheus runs, OTLPEndpoint is passed to shops (empty: no traces).
+	DashboardTemplate   string
+	MonitoringNamespace string
+	OTLPEndpoint        string
+
 	// Payments configures the chain watcher and the shop app's payment settings (spec 005).
 	Payments PaymentsConfig
 }
@@ -182,6 +188,16 @@ func (c *Config) Validate() error {
 	if sel, err := labels.ConvertSelectorToLabelsMap(c.OperatorPodSelector); err != nil || len(sel) == 0 {
 		errs = append(errs, fmt.Errorf("--operator-pod-selector must be k=v[,k=v], got %q", c.OperatorPodSelector))
 	}
+	if c.MonitoringNamespace != "" {
+		if msgs := validation.IsDNS1123Label(c.MonitoringNamespace); len(msgs) > 0 {
+			errs = append(errs, fmt.Errorf("--monitoring-namespace must be a namespace name, got %q", c.MonitoringNamespace))
+		}
+	}
+	if c.OTLPEndpoint != "" {
+		if u, err := url.Parse(c.OTLPEndpoint); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil {
+			errs = append(errs, errors.New("--otlp-endpoint must be an http(s) URL without credentials"))
+		}
+	}
 	errs = append(errs, c.Payments.validate()...)
 	return errors.Join(errs...)
 }
@@ -222,7 +238,7 @@ func (p *PaymentsConfig) validate() []error {
 	return errs
 }
 
-// CacheOptions restricts the Secret cache to Secrets the operator created (research R14) and,
+// CacheOptions restricts the Secret and ConfigMap caches to objects the operator created (research R14) and,
 // with WatchNamespace set, every cached kind to that namespace (spec 004 FR-026). DiscordChannels
 // and their webhook Secrets are also cached in the operator's own namespace, which holds the
 // platform alerts channel; nothing else is read there except the token Secret, by name, through
@@ -231,7 +247,8 @@ func (c Config) CacheOptions() cache.Options {
 	managed := labels.SelectorFromSet(labels.Set{LabelManagedBy: ManagedByValue})
 	if c.WatchNamespace == "" {
 		return cache.Options{ByObject: map[client.Object]cache.ByObject{
-			&corev1.Secret{}: {Label: managed},
+			&corev1.Secret{}:    {Label: managed},
+			&corev1.ConfigMap{}: {Label: managed},
 		}}
 	}
 	both := map[string]cache.Config{c.WatchNamespace: {}, c.OperatorNamespace(): {}}
@@ -239,6 +256,7 @@ func (c Config) CacheOptions() cache.Options {
 		DefaultNamespaces: map[string]cache.Config{c.WatchNamespace: {}},
 		ByObject: map[client.Object]cache.ByObject{
 			&corev1.Secret{}:                  {Label: managed, Namespaces: both},
+			&corev1.ConfigMap{}:               {Label: managed},
 			&shophubv1alpha1.DiscordChannel{}: {Namespaces: both},
 		},
 	}
@@ -250,10 +268,15 @@ var (
 	RedisGVK       = schema.GroupVersionKind{Group: "redis.redis.opstreelabs.in", Version: "v1beta2", Kind: "Redis"}
 )
 
-// DatabaseKinds records which database kinds the cluster serves at startup (research R5).
+// AlertmanagerConfigGVK is a Shop's own alert route (spec 006).
+var AlertmanagerConfigGVK = schema.GroupVersionKind{Group: "monitoring.coreos.com", Version: "v1alpha1", Kind: "AlertmanagerConfig"}
+
+// DatabaseKinds records which optional kinds the cluster serves at startup (research R5).
 type DatabaseKinds struct {
 	Postgres bool
 	Redis    bool
+	// Alerts: the AlertmanagerConfig kind (spec 006). Without it Shops get no alert route.
+	Alerts bool
 }
 
 // DetectDatabaseKinds asks API discovery whether the CNPG Cluster and OT Redis kinds are
@@ -284,6 +307,9 @@ func DetectDatabaseKinds(cfg *rest.Config) (DatabaseKinds, error) {
 		return k, err
 	}
 	if k.Redis, err = served(RedisGVK); err != nil {
+		return k, err
+	}
+	if k.Alerts, err = served(AlertmanagerConfigGVK); err != nil {
 		return k, err
 	}
 	return k, nil

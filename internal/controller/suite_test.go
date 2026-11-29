@@ -111,7 +111,7 @@ var _ = BeforeSuite(func() {
 	}).SetupWithManager(mgr)).To(Succeed())
 	Expect((&ShopReconciler{
 		Client: mgr.GetClient(), Scheme: mgr.GetScheme(), Config: testConfig,
-		DBKinds: DatabaseKinds{Postgres: true, Redis: true}, APIReader: mgr.GetAPIReader(),
+		DBKinds: DatabaseKinds{Postgres: true, Redis: true, Alerts: true}, APIReader: mgr.GetAPIReader(),
 	}).SetupWithManager(mgr)).To(Succeed())
 	go func() {
 		defer GinkgoRecover()
@@ -128,7 +128,10 @@ var testConfig = Config{
 	ShopDomain: testShopDomain, IngressClass: testIngressNS, IngressNamespace: testIngressNS,
 	ShopHubNamespace: testShopHub, ShopHubPodSelector: testShopHubPods, TrustedProxyHost: testProxyHost,
 	OperatorPodSelector: testOperatorPods, Payments: testPayments(),
+	DashboardTemplate: testDashboard, MonitoringNamespace: "monitoring",
 }
+
+const testDashboard = `{"uid":"__SHOP__","title":"Shop __NAME__","panels":[]}`
 
 // testPayments turns payments on in the suite (spec 005), so Wallets get PaymentsWatching and
 // the D-1 deletion hold is exercised against testShops.

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Fetch the upstream database-operator CRDs used by envtest into test/crds/.
+# Fetch the upstream database-operator and monitoring CRDs used by envtest into test/crds/.
 # Versions MUST match kube-state/.github/upstream-charts.yaml (research R6).
 set -euo pipefail
 
@@ -7,6 +7,8 @@ CNPG_CHART="oci://ghcr.io/cloudnative-pg/charts/cloudnative-pg"
 CNPG_VERSION="0.29.2"
 REDIS_CHART="oci://ghcr.io/ot-container-kit/charts/redis-operator"
 REDIS_VERSION="0.27.0"
+PROMETHEUS_CRDS_CHART="oci://ghcr.io/prometheus-community/charts/prometheus-operator-crds"
+PROMETHEUS_CRDS_VERSION="33.0.2"
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 out="test/crds"
@@ -25,6 +27,10 @@ helm template cnpg "$CNPG_CHART" --version "$CNPG_VERSION" \
 # OT redis-operator ships its CRDs in crds/.
 helm show crds "$REDIS_CHART" --version "$REDIS_VERSION" \
   | pick redis.redis.redis.opstreelabs.in > "$out/redis.redis.opstreelabs.in_redis.yaml"
+
+# prometheus-operator-crds ships its CRDs in templates/ (spec 006).
+helm template crds "$PROMETHEUS_CRDS_CHART" --version "$PROMETHEUS_CRDS_VERSION" \
+  | pick alertmanagerconfigs.monitoring.coreos.com > "$out/monitoring.coreos.com_alertmanagerconfigs.yaml"
 
 for f in "$out"/*.yaml; do
   name="$(yq eval '.metadata.name' "$f")"
