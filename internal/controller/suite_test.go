@@ -156,10 +156,11 @@ func (f *fakeShops) Waiting(_ context.Context, shop shopapi.Shop, _ string) (int
 	return f.waiting[shop.Name], nil
 }
 
-func (f *fakeShops) set(shop string, n int64) {
+// set is the waiting-order count of the tests' shop.
+func (f *fakeShops) set(n int64) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.waiting[shop] = n
+	f.waiting[testShopName] = n
 }
 
 func (f *fakeShops) tokenSeen(shop string) string {

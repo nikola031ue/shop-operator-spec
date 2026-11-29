@@ -75,7 +75,7 @@ var _ = Describe("Payments (spec 005)", func() {
 
 	It("D-1: keeps an old Wallet while the shop rolls out or has orders waiting on it, then releases it", func() {
 		old, _ := walletChange()
-		testShops.set(testShopName, 2)
+		testShops.set(2)
 		Expect(k8sClient.Delete(ctx, old)).To(Succeed())
 
 		Eventually(func(g Gomega) {
@@ -92,7 +92,7 @@ var _ = Describe("Payments (spec 005)", func() {
 			d.Status.Replicas, d.Status.ReadyReplicas, d.Status.AvailableReplicas, d.Status.UpdatedReplicas = 3, 3, 3, 2
 			g.Expect(k8sClient.Status().Update(ctx, d)).To(Succeed())
 		}, reasonTimeout).Should(Succeed())
-		testShops.set(testShopName, 0)
+		testShops.set(0)
 		Eventually(func(g Gomega) {
 			g.Expect(meta.FindStatusCondition(getWallet(g, old).Status.Conditions, "Ready").Message).To(ContainSubstring("rolling out"))
 		}, reasonTimeout).Should(Succeed())
@@ -116,7 +116,7 @@ var _ = Describe("Payments (spec 005)", func() {
 		Eventually(func(g Gomega) {
 			g.Expect(readyOf(getShop(g, ns, testShopName).Status.Conditions)).To(Equal("True/Ready"))
 		}, reasonTimeout).Should(Succeed())
-		testShops.set(testShopName, 0)
+		testShops.set(0)
 
 		Eventually(func(g Gomega) {
 			s := getShop(g, ns, testShopName)
@@ -146,7 +146,7 @@ var _ = Describe("Payments (spec 005)", func() {
 
 	It("D-1: releases an old Wallet at once when its shop is deleted", func() {
 		old, shop := walletChange()
-		testShops.set(testShopName, 5)
+		testShops.set(5)
 		Expect(k8sClient.Delete(ctx, old)).To(Succeed())
 		Eventually(func(g Gomega) {
 			g.Expect(readyOf(getWallet(g, old).Status.Conditions)).To(Equal("False/" + ReasonWaitingForOrders))

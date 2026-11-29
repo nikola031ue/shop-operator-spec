@@ -30,10 +30,13 @@ import (
 )
 
 const (
-	testNS       = "shops"
-	operatorNS   = "shop-operator-system"
-	shopToken    = "internal-token-0123456789abcdefghijklmnopqrstu"
-	shopAddrText = "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed"
+	testNS     = "shops"
+	operatorNS = "shop-operator-system"
+	// The hand-made RPC Secret.
+	rpcSecretName = "shop-operator-rpc"
+	rpcSecretKey  = "url"
+	shopToken     = "internal-token-0123456789abcdefghijklmnopqrstu"
+	shopAddrText  = "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed"
 )
 
 // fakeShop is a shop's internal API: it records deliveries and answers 204 unless told to fail.
@@ -158,8 +161,8 @@ func newHarness(t *testing.T, rangeSize uint64, withRPCSecret bool) *harness {
 	endpoint := a.endpoint
 	if withRPCSecret {
 		objects = append(objects, &corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{Name: "shop-operator-rpc", Namespace: operatorNS},
-			Data:       map[string][]byte{"url": []byte(endpoint)},
+			ObjectMeta: metav1.ObjectMeta{Name: rpcSecretName, Namespace: operatorNS},
+			Data:       map[string][]byte{rpcSecretKey: []byte(endpoint)},
 		})
 	}
 	k8s := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).
@@ -346,8 +349,8 @@ func TestWatcherReportsMissingCredentialsAndHidesTheURL(t *testing.T) {
 	}
 
 	if err := h.k8s.Create(ctx, &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: "shop-operator-rpc", Namespace: operatorNS},
-		Data:       map[string][]byte{"url": []byte("http://127.0.0.1:1/v2/key-SECRET-123")},
+		ObjectMeta: metav1.ObjectMeta{Name: rpcSecretName, Namespace: operatorNS},
+		Data:       map[string][]byte{rpcSecretKey: []byte("http://127.0.0.1:1/v2/key-SECRET-123")},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -523,8 +526,8 @@ func TestWatcherStartsANewWalletBeforeItsCreation(t *testing.T) {
 	tx := h.pay(t, 11_000_000)
 	h.mine(t, 50)
 	if err := h.k8s.Create(ctx, &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: "shop-operator-rpc", Namespace: operatorNS},
-		Data:       map[string][]byte{"url": []byte(h.a.endpoint)},
+		ObjectMeta: metav1.ObjectMeta{Name: rpcSecretName, Namespace: operatorNS},
+		Data:       map[string][]byte{rpcSecretKey: []byte(h.a.endpoint)},
 	}); err != nil {
 		t.Fatal(err)
 	}
