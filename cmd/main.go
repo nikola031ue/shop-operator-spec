@@ -228,7 +228,8 @@ func main() {
 	if b, err := os.ReadFile(dashboardTemplate); err == nil {
 		cfg.DashboardTemplate = string(b)
 	} else {
-		setupLog.Info("No dashboard template; shops get no dashboard", "file", dashboardTemplate, "reason", err.Error())
+		setupLog.Info("No dashboard template; shops get no dashboard",
+			"file", dashboardTemplate, "reason", err.Error())
 	}
 
 	restCfg := ctrl.GetConfigOrDie()
@@ -267,7 +268,8 @@ func main() {
 		setupLog.Error(err, "Failed to discover database kinds")
 		os.Exit(1)
 	}
-	setupLog.Info("Database kinds", "postgres", dbKinds.Postgres, "redis", dbKinds.Redis, "alertmanagerConfig", dbKinds.Alerts)
+	setupLog.Info("Database kinds", "postgres", dbKinds.Postgres, "redis", dbKinds.Redis,
+		"alertmanagerConfig", dbKinds.Alerts)
 	setupLog.Info("Scope", "watchNamespace", cfg.WatchNamespace, "operatorNamespace", cfg.OperatorNamespace())
 
 	if err := controller.SetupIndexes(context.Background(), mgr); err != nil {

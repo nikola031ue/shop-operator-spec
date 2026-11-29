@@ -86,6 +86,7 @@ func markDeploymentAvailable(ns, name string) {
 	}, reasonTimeout).Should(Succeed())
 }
 
+//nolint:unparam // every standard Shop fixture is "acme"; kept as a parameter for clarity.
 func markCNPGReady(ns, name string) {
 	GinkgoHelper()
 	Eventually(func(g Gomega) {

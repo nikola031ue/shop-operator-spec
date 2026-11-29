@@ -86,9 +86,9 @@ func Alerts(shop *shophubv1alpha1.Shop, labels map[string]string, webhookSecret 
 	u := &unstructured.Unstructured{Object: map[string]any{
 		keySpec: map[string]any{
 			"receivers": []any{map[string]any{
-				"name": alertReceiver,
+				keyName: alertReceiver,
 				"discordConfigs": []any{map[string]any{
-					"apiURL":       map[string]any{"name": webhookSecret, "key": WebhookURLKey},
+					"apiURL":       map[string]any{keyName: webhookSecret, "key": WebhookURLKey},
 					"sendResolved": true,
 					"title":        alertTitle,
 					"message":      alertMessage,
@@ -96,8 +96,8 @@ func Alerts(shop *shophubv1alpha1.Shop, labels map[string]string, webhookSecret 
 			}},
 			"route": map[string]any{
 				"receiver":       alertReceiver,
-				"matchers":       []any{map[string]any{"name": "shop", "value": shop.Name, "matchType": "="}},
-				"groupBy":        []any{"alertname", "shop"},
+				"matchers":       []any{map[string]any{keyName: nameShop, "value": shop.Name, "matchType": "="}},
+				"groupBy":        []any{"alertname", nameShop},
 				"groupWait":      "30s",
 				"groupInterval":  "1m",
 				"repeatInterval": "4h",

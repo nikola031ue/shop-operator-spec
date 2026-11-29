@@ -22,10 +22,14 @@ import (
 	"strings"
 	"testing"
 
-	networkingv1 "k8s.io/api/networking/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	shophubv1alpha1 "github.com/nikola031ue/shop-operator/api/v1alpha1"
+)
+
+const (
+	tManagedBy  = "app.kubernetes.io/managed-by"
+	tOwnerLabel = "shophub.io/owner"
 )
 
 const tTemplate = `{"uid":"__SHOP__","title":"Shop __NAME__","panels":[{"expr":"up{shop=\"__SHOP__\"}"}]}`
@@ -35,7 +39,7 @@ func light() *shophubv1alpha1.Shop {
 }
 
 func TestDashboard(t *testing.T) {
-	labels := map[string]string{"app.kubernetes.io/managed-by": "shop-operator", "shophub.io/shop": tShop}
+	labels := map[string]string{tManagedBy: "shop-operator", "shophub.io/shop": tShop}
 	cm, err := Dashboard(light(), labels, tTemplate)
 	if err != nil {
 		t.Fatal(err)
@@ -43,7 +47,7 @@ func TestDashboard(t *testing.T) {
 	if cm.Name != "acme-dashboard" || cm.Namespace != light().Namespace || cm.Kind != "ConfigMap" {
 		t.Fatalf("meta = %+v", cm.ObjectMeta)
 	}
-	if cm.Labels[LabelDashboard] != "1" || cm.Labels["shophub.io/shop"] != tShop || cm.Labels["app.kubernetes.io/managed-by"] != "shop-operator" {
+	if cm.Labels[LabelDashboard] != "1" || cm.Labels["shophub.io/shop"] != tShop || cm.Labels[tManagedBy] != "shop-operator" {
 		t.Fatalf("labels = %v", cm.Labels)
 	}
 	if len(labels) != 2 {
@@ -91,16 +95,16 @@ func TestDashboardRefusesABadTemplate(t *testing.T) {
 }
 
 func TestAlerts(t *testing.T) {
-	u := Alerts(light(), map[string]string{"shophub.io/owner": tOwner}, "ch-discord-webhook")
+	u := Alerts(light(), map[string]string{tOwnerLabel: tOwner}, "ch-discord-webhook")
 	if u.GetAPIVersion() != "monitoring.coreos.com/v1alpha1" || u.GetKind() != "AlertmanagerConfig" ||
-		u.GetName() != "acme-alerts" || u.GetNamespace() != light().Namespace || u.GetLabels()["shophub.io/owner"] != tOwner {
+		u.GetName() != "acme-alerts" || u.GetNamespace() != light().Namespace || u.GetLabels()[tOwnerLabel] != tOwner {
 		t.Fatalf("meta = %v", u.Object["metadata"])
 	}
 	matchers, _, _ := unstructured.NestedSlice(u.Object, "spec", "route", "matchers")
 	if len(matchers) != 1 {
 		t.Fatalf("matchers = %v", matchers)
 	}
-	if m := matchers[0].(map[string]any); m["name"] != "shop" || m["value"] != tShop || m["matchType"] != "=" {
+	if m := matchers[0].(map[string]any); m["name"] != nameShop || m["value"] != tShop || m["matchType"] != "=" {
 		t.Fatalf("matcher = %v", m)
 	}
 	receivers, _, _ := unstructured.NestedSlice(u.Object, "spec", "receivers")
@@ -154,7 +158,7 @@ func TestDeploymentMonitoringWiring(t *testing.T) {
 	p.OTLPEndpoint = "http://tempo.monitoring:4318"
 	env = envMap(Deployment(p).Spec.Template.Spec.Containers[0])
 	for name, want := range map[string]string{
-		"OTEL_EXPORTER_OTLP_ENDPOINT": p.OTLPEndpoint, "OTEL_SERVICE_NAME": "shop", "OTEL_RESOURCE_ATTRIBUTES": "shop=acme",
+		"OTEL_EXPORTER_OTLP_ENDPOINT": p.OTLPEndpoint, "OTEL_SERVICE_NAME": nameShop, "OTEL_RESOURCE_ATTRIBUTES": "shop=acme",
 	} {
 		if env[name].Value != want {
 			t.Errorf("%s = %q, want %q", name, env[name].Value, want)
@@ -188,6 +192,6 @@ func TestNetworkPolicyAdmitsPrometheusOnTheMetricsPortOnly(t *testing.T) {
 
 	p.MonitoringNamespace = ""
 	if got := NetworkPolicy(p).Spec.Ingress; len(got) != 2 {
-		t.Fatalf("without a monitoring namespace nothing may reach the metrics port: %+v", []networkingv1.NetworkPolicyIngressRule(got))
+		t.Fatalf("without a monitoring namespace nothing may reach the metrics port: %+v", got)
 	}
 }

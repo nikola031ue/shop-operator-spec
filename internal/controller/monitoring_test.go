@@ -66,10 +66,13 @@ var _ = Describe("Monitoring (spec 006)", func() {
 		Expect(k8sClient.Create(ctx, shop)).To(Succeed())
 		return shop
 	}
-	// reconcileWith runs one reconcile of the Shop with another configuration, next to the suite's manager.
-	reconcileWith := func(conf Config, kinds DatabaseKinds) (ctrl.Result, error) {
-		r := &ShopReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), Config: conf, DBKinds: kinds, APIReader: k8sClient}
-		return r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKey{Namespace: ns, Name: testShopName}})
+	// reconcileWith runs one reconcile of the Shop with another configuration, next to the suite's
+	// manager, and returns the kinds it applied itself (the manager repairs the objects meanwhile).
+	reconcileWith := func(conf Config, kinds DatabaseKinds) (ctrl.Result, []string, error) {
+		rec := &recordingClient{Client: k8sClient}
+		r := &ShopReconciler{Client: rec, Scheme: k8sClient.Scheme(), Config: conf, DBKinds: kinds, APIReader: k8sClient}
+		res, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKey{Namespace: ns, Name: testShopName}})
+		return res, rec.kinds, err
 	}
 	all := DatabaseKinds{Postgres: true, Redis: true, Alerts: true}
 
@@ -90,36 +93,54 @@ var _ = Describe("Monitoring (spec 006)", func() {
 		expectControlledBy(alerts(Default), getShop(Default, ns, testShopName))
 	})
 
-	It("restores both after a change or a delete by hand", func() {
+	// readyShop waits until the Shop is Ready, so that nothing but a watch can trigger a reconcile
+	// (a Shop that isn't Ready is reconciled again every 30 s anyway).
+	readyShop := func() {
+		GinkgoHelper()
 		createShop()
-		Eventually(func(g Gomega) { dashboard(g); alerts(g) }, reasonTimeout).Should(Succeed())
+		markCNPGReady(ns, "acme-db")
+		markDeploymentAvailable(ns, testShopName)
+		Eventually(func(g Gomega) {
+			g.Expect(readyOf(getShop(g, ns, testShopName).Status.Conditions)).To(Equal("True/Ready"))
+			dashboard(g)
+			alerts(g)
+		}, reasonTimeout).Should(Succeed())
+		time.Sleep(time.Second) // reconciles still queued by these changes
+	}
+	const soon = "10s"
 
+	It("restores the dashboard after a change, a removed label or a delete by hand", func() {
+		readyShop()
 		cm := dashboard(Default)
 		cm.Data = map[string]string{testShopName + ".json": "{}"}
 		Expect(k8sClient.Update(ctx, cm)).To(Succeed())
-		u := alerts(Default)
-		Expect(unstructured.SetNestedField(u.Object, "5m", "spec", "route", "groupWait")).To(Succeed())
-		Expect(k8sClient.Update(ctx, u)).To(Succeed())
 		Eventually(func(g Gomega) {
 			g.Expect(dashboard(g).Data[testShopName+".json"]).To(ContainSubstring(testShopName))
-			wait, _, _ := unstructured.NestedString(alerts(g).Object, "spec", "route", "groupWait")
-			g.Expect(wait).To(Equal("30s"))
-		}, reasonTimeout).Should(Succeed())
+		}, soon).Should(Succeed())
 
-		Expect(k8sClient.Delete(ctx, dashboard(Default))).To(Succeed())
-		Expect(k8sClient.Delete(ctx, alerts(Default))).To(Succeed())
-		Eventually(func(g Gomega) { dashboard(g); alerts(g) }, reasonTimeout).Should(Succeed())
-	})
-
-	It("restores a dashboard whose label was removed, so Grafana keeps loading it", func() {
-		createShop()
-		Eventually(func(g Gomega) { dashboard(g) }, reasonTimeout).Should(Succeed())
-		cm := dashboard(Default)
+		cm = dashboard(Default)
 		delete(cm.Labels, "grafana_dashboard")
 		Expect(k8sClient.Update(ctx, cm)).To(Succeed())
 		Eventually(func(g Gomega) {
 			g.Expect(dashboard(g).Labels).To(HaveKeyWithValue("grafana_dashboard", "1"))
-		}, reasonTimeout).Should(Succeed())
+		}, soon).Should(Succeed())
+
+		Expect(k8sClient.Delete(ctx, dashboard(Default))).To(Succeed())
+		Eventually(func(g Gomega) { dashboard(g) }, soon).Should(Succeed())
+	})
+
+	It("restores the alert route after a change or a delete by hand", func() {
+		readyShop()
+		u := alerts(Default)
+		Expect(unstructured.SetNestedField(u.Object, "5m", "spec", "route", "groupWait")).To(Succeed())
+		Expect(k8sClient.Update(ctx, u)).To(Succeed())
+		Eventually(func(g Gomega) {
+			wait, _, _ := unstructured.NestedString(alerts(g).Object, "spec", "route", "groupWait")
+			g.Expect(wait).To(Equal("30s"))
+		}, soon).Should(Succeed())
+
+		Expect(k8sClient.Delete(ctx, alerts(Default))).To(Succeed())
+		Eventually(func(g Gomega) { alerts(g) }, soon).Should(Succeed())
 	})
 
 	It("applies a new template to an existing Shop", func() {
@@ -127,42 +148,37 @@ var _ = Describe("Monitoring (spec 006)", func() {
 		Eventually(func(g Gomega) { dashboard(g) }, reasonTimeout).Should(Succeed())
 		conf := testConfig
 		conf.DashboardTemplate = `{"uid":"__SHOP__","title":"Version two of __NAME__"}`
-		_, err := reconcileWith(conf, all)
+		_, _, err := reconcileWith(conf, all)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(dashboard(Default).Data[testShopName+".json"]).To(ContainSubstring("Version two of Shop acme"))
 	})
 
 	It("a broken template keeps the Shop working and is retried (FR-022)", func() {
-		createShop()
-		markCNPGReady(ns, "acme-db")
-		markDeploymentAvailable(ns, testShopName)
-		Eventually(func(g Gomega) {
-			g.Expect(readyOf(getShop(g, ns, testShopName).Status.Conditions)).To(Equal("True/Ready"))
-		}, reasonTimeout).Should(Succeed())
-		Expect(k8sClient.Delete(ctx, alerts(Default))).To(Succeed())
-
+		readyShop()
 		conf := testConfig
 		conf.DashboardTemplate = "not json"
-		res, err := reconcileWith(conf, all)
+		res, kinds, err := reconcileWith(conf, all)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(res.RequeueAfter).To(Equal(time.Minute))
 		Expect(readyOf(getShop(Default, ns, testShopName).Status.Conditions)).To(Equal("True/Ready"))
-		alerts(Default) // the other object is applied all the same
+		Expect(kinds).To(ContainElement("AlertmanagerConfig"), "the other object is applied all the same")
+		Expect(kinds).NotTo(ContainElement("ConfigMap"))
 	})
 
 	It("without the monitoring CRDs and the template the Shop still becomes Ready, with neither object (FR-022)", func() {
 		// The suite's manager makes both; this reconcile, as on a cluster without the CRDs, applies neither.
 		createShop()
 		Eventually(func(g Gomega) { dashboard(g); alerts(g) }, reasonTimeout).Should(Succeed())
-		r := &ShopReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), Config: testConfig, DBKinds: DatabaseKinds{Postgres: true, Redis: true}, APIReader: k8sClient}
-		r.Config.DashboardTemplate = ""
-		rec := &recordingClient{Client: k8sClient}
-		r.Client = rec
-		_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKey{Namespace: ns, Name: testShopName}})
+		conf := testConfig
+		conf.DashboardTemplate = ""
+		before := len(logBuf.String())
+		res, kinds, err := reconcileWith(conf, DatabaseKinds{Postgres: true, Redis: true})
 		Expect(err).NotTo(HaveOccurred())
-		Expect(rec.kinds).To(ContainElements("Deployment", "Service", "Ingress", "NetworkPolicy"))
-		Expect(rec.kinds).NotTo(ContainElement("ConfigMap"))
-		Expect(rec.kinds).NotTo(ContainElement("AlertmanagerConfig"))
+		Expect(kinds).To(ContainElements("Deployment", "Service", "Ingress", "NetworkPolicy"))
+		Expect(kinds).NotTo(ContainElement("ConfigMap"))
+		Expect(kinds).NotTo(ContainElement("AlertmanagerConfig"))
+		Expect(res.RequeueAfter).NotTo(Equal(time.Minute), "nothing to retry: a missing template is not an error")
+		Expect(logBuf.String()[before:]).NotTo(ContainSubstring("dashboard or alert route failed"))
 	})
 
 	It("makes no alert route while the channel has no webhook yet", func() {

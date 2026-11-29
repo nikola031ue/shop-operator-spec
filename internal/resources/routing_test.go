@@ -34,7 +34,7 @@ func routedParams() ShopParams {
 	p := params(shop(shophubv1alpha1.AvailabilityStandard, shophubv1alpha1.DatabaseStandard))
 	// A private copy: another test in this package mutates the shared owner map.
 	p.Labels = map[string]string{
-		"app.kubernetes.io/managed-by": "shop-operator", "shophub.io/owner": tOwner, "shophub.io/shop": tShop,
+		tManagedBy: "shop-operator", tOwnerLabel: tOwner, "shophub.io/shop": tShop,
 	}
 	p.ShopDomain, p.IngressClass = "shops.localhost", tTraefik
 	p.IngressNamespace, p.ShopHubNamespace = tTraefik, tShopHub
@@ -79,7 +79,7 @@ func TestIngress(t *testing.T) {
 	if be == nil || be.Name != tShop || be.Port.Number != HTTPPort {
 		t.Fatalf("backend = %+v", be)
 	}
-	if ing.Labels["shophub.io/owner"] != tOwner || ing.Labels[LabelInstance] != tShop {
+	if ing.Labels[tOwnerLabel] != tOwner || ing.Labels[LabelInstance] != tShop {
 		t.Fatalf("labels = %v", ing.Labels)
 	}
 }
@@ -89,7 +89,7 @@ func TestNetworkPolicy(t *testing.T) {
 	if np.Name != tShop || np.Namespace != tOwner || np.Kind != "NetworkPolicy" {
 		t.Fatalf("meta: %+v %+v", np.TypeMeta, np.ObjectMeta)
 	}
-	if got := np.Spec.PodSelector.MatchLabels; got[LabelInstance] != tShop || got[LabelName] != "shop" || len(got) != 2 {
+	if got := np.Spec.PodSelector.MatchLabels; got[LabelInstance] != tShop || got[LabelName] != nameShop || len(got) != 2 {
 		t.Fatalf("podSelector = %v", got)
 	}
 	if len(np.Spec.PolicyTypes) != 1 || np.Spec.PolicyTypes[0] != networkingv1.PolicyTypeIngress {

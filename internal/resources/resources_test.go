@@ -47,7 +47,7 @@ func shop(avail shophubv1alpha1.Availability, db shophubv1alpha1.DatabaseType) *
 }
 
 var owner = map[string]string{
-	"app.kubernetes.io/managed-by": "shop-operator", "shophub.io/owner": tOwner, "shophub.io/shop": tShop,
+	tManagedBy: "shop-operator", tOwnerLabel: tOwner, "shophub.io/shop": tShop,
 }
 
 func params(s *shophubv1alpha1.Shop) ShopParams {
@@ -155,8 +155,8 @@ func TestLabelsAndSelector(t *testing.T) {
 			t.Fatalf("pod template must carry selector label %s", k)
 		}
 	}
-	p.Labels["shophub.io/owner"] = "changed"
-	if Deployment(p).Spec.Selector.MatchLabels["shophub.io/owner"] != "" {
+	p.Labels[tOwnerLabel] = "changed"
+	if Deployment(p).Spec.Selector.MatchLabels[tOwnerLabel] != "" {
 		t.Fatal("owner labels must not be part of the (immutable) selector")
 	}
 }
