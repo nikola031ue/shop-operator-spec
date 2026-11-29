@@ -168,9 +168,12 @@ Wallet and delivers them to the owning shop's internal API (port 8081, bearer to
 uses no private key. Its position is kept per Wallet in `status.payments` and moves only after
 the shop accepted the delivery, so after an outage or restart it continues where it stopped.
 
-> **Known issue:** a Wallet that has no position yet starts at the newest confirmed block of the
-> first successful read. If the endpoint is down when a shop is created or its wallet changes,
-> payments made before that block are not read (spec 005 T029, K-6).
+> **Known issues** (spec 005 T029):
+> - K-6: a Wallet that has no position yet starts at the newest confirmed block of the first
+>   successful read. If the endpoint is down when a shop is created or its wallet changes,
+>   payments made before that block are not read.
+> - K-9: while one shop has not accepted deliveries for more than about an hour, the other shops'
+>   positions stop moving too, until that shop answers or its Wallet is gone.
 
 **Token.** `contracts/MockUSDT.sol`, deployed once by hand with Remix from the maintainer's
 MetaMask. Build, settings and address: [contracts/README.md](contracts/README.md). An empty
