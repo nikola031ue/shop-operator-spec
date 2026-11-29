@@ -148,9 +148,12 @@ var _ = Describe("Monitoring (spec 006)", func() {
 		Eventually(func(g Gomega) { dashboard(g) }, reasonTimeout).Should(Succeed())
 		conf := testConfig
 		conf.DashboardTemplate = `{"uid":"__SHOP__","title":"Version two of __NAME__"}`
-		_, _, err := reconcileWith(conf, all)
+		// What this reconcile applied: the suite's manager puts its own template back right away.
+		rec := &recordingClient{Client: k8sClient}
+		r := &ShopReconciler{Client: rec, Scheme: k8sClient.Scheme(), Config: conf, DBKinds: all, APIReader: k8sClient}
+		_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKey{Namespace: ns, Name: testShopName}})
 		Expect(err).NotTo(HaveOccurred())
-		Expect(dashboard(Default).Data[testShopName+".json"]).To(ContainSubstring("Version two of Shop acme"))
+		Expect(rec.json["ConfigMap"]).To(ContainSubstring("Version two of Shop acme"))
 	})
 
 	It("a broken template keeps the Shop working and is retried (FR-022)", func() {
@@ -271,11 +274,20 @@ var _ = Describe("Monitoring (spec 006)", func() {
 type recordingClient struct {
 	client.Client
 	kinds []string
+	json  map[string]string
 }
 
 func (r *recordingClient) Apply(ctx context.Context, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
 	if u, ok := obj.(interface{ GetKind() string }); ok {
 		r.kinds = append(r.kinds, u.GetKind())
+		if r.json == nil {
+			r.json = map[string]string{}
+		}
+		b, err := json.Marshal(obj)
+		if err != nil {
+			return err
+		}
+		r.json[u.GetKind()] = string(b)
 	}
 	return r.Client.Apply(ctx, obj, opts...)
 }

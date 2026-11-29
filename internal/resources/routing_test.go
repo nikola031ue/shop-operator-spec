@@ -34,7 +34,7 @@ func routedParams() ShopParams {
 	p := params(shop(shophubv1alpha1.AvailabilityStandard, shophubv1alpha1.DatabaseStandard))
 	// A private copy: another test in this package mutates the shared owner map.
 	p.Labels = map[string]string{
-		tManagedBy: "shop-operator", tOwnerLabel: tOwner, "shophub.io/shop": tShop,
+		tManagedBy: tOperator, tOwnerLabel: tOwner, "shophub.io/shop": tShop,
 	}
 	p.ShopDomain, p.IngressClass = "shops.localhost", tTraefik
 	p.IngressNamespace, p.ShopHubNamespace = tTraefik, tShopHub

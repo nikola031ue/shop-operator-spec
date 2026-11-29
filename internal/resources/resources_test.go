@@ -47,7 +47,7 @@ func shop(avail shophubv1alpha1.Availability, db shophubv1alpha1.DatabaseType) *
 }
 
 var owner = map[string]string{
-	tManagedBy: "shop-operator", tOwnerLabel: tOwner, "shophub.io/shop": tShop,
+	tManagedBy: tOperator, tOwnerLabel: tOwner, "shophub.io/shop": tShop,
 }
 
 func params(s *shophubv1alpha1.Shop) ShopParams {
