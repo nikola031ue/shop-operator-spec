@@ -30,6 +30,7 @@ import (
 const (
 	tManagedBy  = "app.kubernetes.io/managed-by"
 	tOwnerLabel = "shophub.io/owner"
+	tShopLabel  = "shophub.io/shop"
 )
 
 const tTemplate = `{"uid":"__SHOP__","title":"Shop __NAME__","panels":[{"expr":"up{shop=\"__SHOP__\"}"}]}`
@@ -39,7 +40,7 @@ func light() *shophubv1alpha1.Shop {
 }
 
 func TestDashboard(t *testing.T) {
-	labels := map[string]string{tManagedBy: tOperator, "shophub.io/shop": tShop}
+	labels := map[string]string{tManagedBy: tOperator, tShopLabel: tShop}
 	cm, err := Dashboard(light(), labels, tTemplate)
 	if err != nil {
 		t.Fatal(err)
@@ -47,7 +48,7 @@ func TestDashboard(t *testing.T) {
 	if cm.Name != "acme-dashboard" || cm.Namespace != light().Namespace || cm.Kind != "ConfigMap" {
 		t.Fatalf("meta = %+v", cm.ObjectMeta)
 	}
-	if cm.Labels[LabelDashboard] != "1" || cm.Labels["shophub.io/shop"] != tShop || cm.Labels[tManagedBy] != tOperator {
+	if cm.Labels[LabelDashboard] != "1" || cm.Labels[tShopLabel] != tShop || cm.Labels[tManagedBy] != tOperator {
 		t.Fatalf("labels = %v", cm.Labels)
 	}
 	if len(labels) != 2 {

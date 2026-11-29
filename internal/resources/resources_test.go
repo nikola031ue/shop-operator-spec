@@ -47,7 +47,7 @@ func shop(avail shophubv1alpha1.Availability, db shophubv1alpha1.DatabaseType) *
 }
 
 var owner = map[string]string{
-	tManagedBy: tOperator, tOwnerLabel: tOwner, "shophub.io/shop": tShop,
+	tManagedBy: tOperator, tOwnerLabel: tOwner, tShopLabel: tShop,
 }
 
 func params(s *shophubv1alpha1.Shop) ShopParams {
@@ -185,7 +185,7 @@ func TestDatabaseBuilders(t *testing.T) {
 		t.Fatalf("redis image %q", img)
 	}
 	for _, u := range []*unstructured.Unstructured{c, r} {
-		if u.GetLabels()["shophub.io/shop"] != tShop {
+		if u.GetLabels()[tShopLabel] != tShop {
 			t.Fatalf("%s must carry owner labels", u.GetKind())
 		}
 	}
