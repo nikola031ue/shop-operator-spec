@@ -106,6 +106,11 @@ type ShopParams struct {
 	InternalSecretUID   string
 	OperatorNamespace   string
 	OperatorPodLabels   map[string]string
+
+	// Monitoring (spec 006). MonitoringNamespace is where Prometheus runs, the only peer admitted on
+	// MetricsPort; empty admits nobody. OTLPEndpoint receives traces; empty turns them off.
+	MonitoringNamespace string
+	OTLPEndpoint        string
 }
 
 // redisSecretName returns the Redis password Secret to reference.
@@ -184,6 +189,14 @@ func Deployment(p ShopParams) *appsv1.Deployment {
 	if p.TokenAddress != "" {
 		env = append(env, corev1.EnvVar{Name: "TOKEN_ADDRESS", Value: p.TokenAddress})
 	}
+	// Spec 006 contracts/operator.md "Shop pods". Shops before 0.4.0 ignore METRICS_PORT.
+	env = append(env, corev1.EnvVar{Name: "METRICS_PORT", Value: strconv.Itoa(MetricsPort)})
+	if p.OTLPEndpoint != "" {
+		env = append(env,
+			corev1.EnvVar{Name: "OTEL_EXPORTER_OTLP_ENDPOINT", Value: p.OTLPEndpoint},
+			corev1.EnvVar{Name: "OTEL_SERVICE_NAME", Value: "shop"},
+			corev1.EnvVar{Name: "OTEL_RESOURCE_ATTRIBUTES", Value: "shop=" + shop.Name})
+	}
 	annotations := map[string]string{
 		AnnotationAdminSecretUID:    p.AdminSecretUID,
 		AnnotationInternalSecretUID: p.InternalSecretUID,
@@ -229,6 +242,7 @@ func Deployment(p ShopParams) *appsv1.Deployment {
 						Ports: []corev1.ContainerPort{
 							{Name: "http", ContainerPort: HTTPPort, Protocol: corev1.ProtocolTCP},
 							{Name: "internal", ContainerPort: InternalPort, Protocol: corev1.ProtocolTCP},
+							{Name: "metrics", ContainerPort: MetricsPort, Protocol: corev1.ProtocolTCP},
 						},
 						Env: env,
 						ReadinessProbe: &corev1.Probe{ProbeHandler: corev1.ProbeHandler{

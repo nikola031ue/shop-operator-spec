@@ -88,7 +88,7 @@ func NetworkPolicy(p ShopParams) *networkingv1.NetworkPolicy {
 	operator := from(p.OperatorNamespace)
 	operator.PodSelector = &metav1.LabelSelector{MatchLabels: p.OperatorPodLabels}
 	internal := intstr.FromInt32(InternalPort)
-	return &networkingv1.NetworkPolicy{
+	np := &networkingv1.NetworkPolicy{
 		TypeMeta: metav1.TypeMeta{APIVersion: "networking.k8s.io/v1", Kind: "NetworkPolicy"},
 		ObjectMeta: metav1.ObjectMeta{
 			Name: NetworkPolicyName(shop), Namespace: shop.Namespace,
@@ -110,4 +110,15 @@ func NetworkPolicy(p ShopParams) *networkingv1.NetworkPolicy {
 			},
 		},
 	}
+	// Spec 006 FR-006: the metrics port only from Prometheus.
+	if p.MonitoringNamespace != "" {
+		prometheus := from(p.MonitoringNamespace)
+		prometheus.PodSelector = &metav1.LabelSelector{MatchLabels: map[string]string{LabelName: "prometheus"}}
+		metrics := intstr.FromInt32(MetricsPort)
+		np.Spec.Ingress = append(np.Spec.Ingress, networkingv1.NetworkPolicyIngressRule{
+			From:  []networkingv1.NetworkPolicyPeer{prometheus},
+			Ports: []networkingv1.NetworkPolicyPort{{Protocol: &tcp, Port: &metrics}},
+		})
+	}
+	return np
 }

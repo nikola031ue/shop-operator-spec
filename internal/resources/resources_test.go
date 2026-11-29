@@ -375,7 +375,7 @@ func TestDeploymentPaymentsWiring(t *testing.T) {
 	if env["INTERNAL_TOKEN"].Value != "" || ref == nil || ref.SecretKeyRef.Name != tShop+"-internal" || ref.SecretKeyRef.Key != "token" {
 		t.Fatalf("INTERNAL_TOKEN must come from Secret %s-internal key token: %+v", tShop, env["INTERNAL_TOKEN"])
 	}
-	if len(c.Ports) != 2 || c.Ports[1].Name != "internal" || c.Ports[1].ContainerPort != InternalPort {
+	if len(c.Ports) != 3 || c.Ports[1].Name != "internal" || c.Ports[1].ContainerPort != InternalPort {
 		t.Fatalf("container ports = %+v", c.Ports)
 	}
 	if d.Spec.Template.Annotations[AnnotationInternalSecretUID] != "uid-1" {

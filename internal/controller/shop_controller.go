@@ -64,6 +64,9 @@ type ShopReconciler struct {
 	APIReader client.Reader
 }
 
+// monitoringRetry is how soon a failed dashboard or alert route is tried again (spec 006).
+const monitoringRetry = time.Minute
+
 // redisRecreateRequeue re-checks soon after deleting a 0.1.0 Redis (003 R4).
 const redisRecreateRequeue = 5 * time.Second
 
@@ -81,6 +84,9 @@ const redisRecreateRequeue = 5 * time.Second
 // +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch;create;update;patch;delete
 // Per-Shop routing children (spec 004 operator 0.3.0).
 // +kubebuilder:rbac:groups=networking.k8s.io,resources=ingresses;networkpolicies,verbs=get;list;watch;create;update;patch;delete
+// Per-Shop dashboard and alert route (spec 006 operator 0.5.0).
+// +kubebuilder:rbac:groups="",resources=configmaps,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=monitoring.coreos.com,resources=alertmanagerconfigs,verbs=get;list;watch;create;update;patch;delete
 
 // Reconcile drives a Shop's application, Service and database toward its spec and reports
 // readiness. Children carry a controller owner reference, so deleting the Shop garbage-collects
@@ -206,6 +212,7 @@ func (r *ShopReconciler) reconcile(ctx context.Context, shop *shophubv1alpha1.Sh
 		ExplorerTxURL: r.Config.Payments.ExplorerTxURL, OrderPaymentMinutes: r.Config.Payments.OrderPaymentMinutes,
 		InternalSecretUID: string(internalSec.UID),
 		OperatorNamespace: r.Config.OperatorNamespace(), OperatorPodLabels: r.Config.OperatorPodLabels(),
+		MonitoringNamespace: r.Config.MonitoringNamespace, OTLPEndpoint: r.Config.OTLPEndpoint,
 	}
 	if redisSec != nil {
 		p.RedisSecretUID, p.RedisSecretName = string(redisSec.UID), redisSec.Name
@@ -224,7 +231,42 @@ func (r *ShopReconciler) reconcile(ctx context.Context, shop *shophubv1alpha1.Sh
 		return ctrl.Result{}, fmt.Errorf("applying Ingress: %w", err)
 	}
 
-	// 4. Readiness (research R12).
+	// 3a. Dashboard and alert route (spec 006 FR-012, FR-018). Never part of readiness: without the
+	// monitoring the Shop works the same (FR-022). A failure is logged and tried again.
+	monErr := r.applyMonitoring(ctx, shop, labels, ch.Status.WebhookSecretName)
+	if monErr != nil {
+		logf.FromContext(ctx).Error(monErr, "Applying the shop's dashboard or alert route failed; retrying", "shop", shop.Name)
+	}
+	res, err := r.readiness(ctx, shop, db, desired)
+	if err == nil && monErr != nil && (res.RequeueAfter == 0 || res.RequeueAfter > monitoringRetry) {
+		res.RequeueAfter = monitoringRetry
+	}
+	return res, err
+}
+
+// applyMonitoring applies the Shop's dashboard (with a template) and its alert route (with the
+// AlertmanagerConfig kind). One failing doesn't keep the other from being applied.
+func (r *ShopReconciler) applyMonitoring(ctx context.Context, shop *shophubv1alpha1.Shop, labels map[string]string, webhookSecret string) error {
+	var errs []error
+	if r.Config.DashboardTemplate != "" {
+		cm, err := resources.Dashboard(shop, labels, r.Config.DashboardTemplate)
+		if err == nil {
+			err = r.apply(ctx, shop, cm)
+		}
+		if err != nil {
+			errs = append(errs, fmt.Errorf("dashboard: %w", err))
+		}
+	}
+	if r.DBKinds.Alerts && webhookSecret != "" {
+		if err := r.apply(ctx, shop, resources.Alerts(shop, labels, webhookSecret)); err != nil {
+			errs = append(errs, fmt.Errorf("alert route: %w", err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// readiness reports the Shop's state (research R12).
+func (r *ShopReconciler) readiness(ctx context.Context, shop *shophubv1alpha1.Shop, db *unstructured.Unstructured, desired int32) (ctrl.Result, error) {
 	dbReady, err := r.databaseReady(ctx, shop)
 	if err != nil {
 		return ctrl.Result{}, err
@@ -512,7 +554,8 @@ func (r *ShopReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Owns(&corev1.Service{}).
 		Owns(&networkingv1.Ingress{}).
 		Owns(&networkingv1.NetworkPolicy{}).
-		Owns(&corev1.Secret{}). // generated password Secrets (003); the cache is label-filtered
+		Owns(&corev1.Secret{}).    // generated password Secrets (003); the cache is label-filtered
+		Owns(&corev1.ConfigMap{}). // dashboards (006); label-filtered too
 		Watches(&shophubv1alpha1.Wallet{}, handler.EnqueueRequestsFromMapFunc(r.shopsReferencingFn(IndexShopWalletRef))).
 		Watches(&shophubv1alpha1.DiscordChannel{}, handler.EnqueueRequestsFromMapFunc(r.shopsReferencingFn(IndexShopDiscordChannelRef)))
 	if r.DBKinds.Postgres {
@@ -523,6 +566,11 @@ func (r *ShopReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if r.DBKinds.Redis {
 		u := &unstructured.Unstructured{}
 		u.SetGroupVersionKind(RedisGVK)
+		b = b.Owns(u)
+	}
+	if r.DBKinds.Alerts {
+		u := &unstructured.Unstructured{}
+		u.SetGroupVersionKind(AlertmanagerConfigGVK)
 		b = b.Owns(u)
 	}
 	return b.Named("shop").Complete(r)

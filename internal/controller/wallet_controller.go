@@ -126,7 +126,10 @@ func (r *WalletReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 			return ctrl.Result{RequeueAfter: r.recheck()}, r.patchStatus(ctx, &w, orig)
 		}
 		if controllerutil.RemoveFinalizer(&w, FinalizerInUse) {
-			return ctrl.Result{}, r.Update(ctx, &w)
+			if err := r.Update(ctx, &w); err != nil {
+				return ctrl.Result{}, err
+			}
+			logWallet(ctx, "Wallet deleted", &w)
 		}
 		return ctrl.Result{}, nil
 	}
@@ -134,6 +137,7 @@ func (r *WalletReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		if err := r.Update(ctx, &w); err != nil {
 			return ctrl.Result{}, err
 		}
+		logWallet(ctx, "Wallet created", &w)
 		orig = w.DeepCopy()
 		w.Status.UsedBy = usedBy
 	}
@@ -156,6 +160,20 @@ func (r *WalletReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		res = r.paymentsRequeue()
 	}
 	return res, r.patchStatus(ctx, &w, orig)
+}
+
+// logWallet writes one Wallet event (004 D-3, spec 006 FR-010). Both events are logged right after the
+// finalizer was stored or removed, so neither repeats after a restart. Addresses are public.
+func logWallet(ctx context.Context, event string, w *shophubv1alpha1.Wallet) {
+	shop := w.Labels[LabelShop]
+	if shop == "" {
+		shop = "unknown"
+	}
+	address := w.Status.Address
+	if address == "" {
+		address = w.Spec.Address
+	}
+	logf.FromContext(ctx).Info(event, "wallet", w.Name, "shop", shop, "address", address)
 }
 
 // paymentsRequeue re-evaluates PaymentsWatching every minute while payments are on, so a watcher
