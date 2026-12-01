@@ -11,11 +11,12 @@ running infrastructure:
 
 Specification, plan and contracts: `shophub-specs/specs/002-shop-operator` (API reference:
 `contracts/crds.md`). Payments: `specs/005-crypto-payments`
+(`contracts/operator.md`). Observability: `specs/006-observability`
 (`contracts/operator.md`). The operator is installed by the `shop-operator` Helm chart in
 `helm-charts`, deployed from `kube-state`.
 
-> Until feature 3 ships the real Shop application, Shops run a configurable placeholder image
-> (`nginx:1.27.3` by default).
+> Without flags, Shops run a placeholder image (`nginx:1.27.3`); the Helm chart sets the real Shop
+> application.
 
 ## Resources
 
@@ -238,6 +239,21 @@ its panel. Kubernetes' namespace controller and garbage collector are exempt. Ch
 | `--payments-explorer-tx-url` | `payments.explorerTxUrl` | `https://sepolia.etherscan.io/tx/` | Prefix of transaction links |
 | `--payments-rpc-secret` | `payments.rpcSecretName` | `shop-operator-rpc` | RPC Secret (key `url`) in the operator namespace |
 | `--payments-stall-after` | `payments.stallAfter` | `5m` | Read lag that reports `Stalled` |
+| `--monitoring-namespace` | `monitoring.namespace` | `monitoring` | Namespace of Prometheus, the only peer admitted on a shop's metrics port (8082); empty admits nobody |
+| `--otlp-endpoint` | `monitoring.otlpEndpoint` | `""` | Trace endpoint passed to shops; empty turns traces off |
+| `--dashboard-template` | set by the chart | `/etc/shop-operator/dashboard.json` | Per-Shop dashboard template; a missing file means no dashboards |
+
+### Monitoring (0.5.0)
+
+- Each Shop owns a ConfigMap `<shop>-dashboard` (Grafana's sidecar loads it) and an AlertmanagerConfig
+  `<shop>-alerts`, which sends alerts about this Shop, and no other, to its Discord channel. Both go with
+  the Shop. They are never part of readiness: a failure is logged and tried again every minute.
+- The AlertmanagerConfig kind is looked for **at startup**; where the CRDs appear later, the operator must restart
+  (the chart does that on its next upgrade).
+- Wallet events are in the log: `Wallet created` and `Wallet deleted`, with Wallet, Shop and address. They are
+  written right after the finalizer is stored or removed, so a restart never repeats one; a crash exactly
+  in between loses it.
+- The operator's own metrics are on port 8080; the chart's NetworkPolicy admits only Prometheus.
 
 ### Namespaces and permissions (0.3.0)
 
@@ -245,7 +261,8 @@ The operator has no cluster-wide permissions:
 
 - **Shops namespace** (`--watch-namespace`): a Role for every kind it reconciles: Shops,
   Wallets, DiscordChannels (with status and finalizers), Deployments, Services, Secrets, CNPG
-  Clusters, Redis, StatefulSets (read), Ingresses and NetworkPolicies. Only Secrets labelled
+  Clusters, Redis, StatefulSets (read), Ingresses, NetworkPolicies and, since 0.5.0, ConfigMaps and
+  AlertmanagerConfigs. Only Secrets and ConfigMaps labelled
   `app.kubernetes.io/managed-by=shop-operator` are cached.
 - **Operator namespace**: a Role for DiscordChannels and Secrets, for the platform alerts
   channel and its webhook Secret, and for reading the Discord token Secret. Shops and Wallets
@@ -254,7 +271,8 @@ The operator has no cluster-wide permissions:
 Shops, Wallets and DiscordChannels in any other namespace are ignored. Each Shop gets two more
 owned children: an Ingress for `<shop>.<shop-domain>` (no `tls` block; the entry point's default
 certificate covers it) and a NetworkPolicy that admits TCP 80 only from the entry point and
-ShopHub namespaces, and TCP 8081 only from the operator's pods (since 0.4.0).
+ShopHub namespaces, TCP 8081 only from the operator's pods (since 0.4.0) and TCP 8082 only from
+Prometheus (since 0.5.0).
 
 Database operators are detected at startup. On a cluster without CloudNativePG or the OT
 redis-operator the operator still starts, and Shops that need the missing database report
