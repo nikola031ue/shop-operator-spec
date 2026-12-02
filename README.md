@@ -305,7 +305,7 @@ hack/fetch-crds.sh        # refresh upstream CNPG/Redis CRDs in test/crds (pinne
 |-----|------|------|-------|
 | `lint` | PR, push to `main` | linters | 10 min |
 | `test` | PR, push to `main` | unit and integration tests | 10 min |
-| `image` | PR | builds the image exactly as `release` does, without pushing (spec 007) | 15 min |
+| `image` | PR | builds the image exactly as `release` does, without pushing (spec 007) | 10 min |
 | `workflows` | every run | shared workflow check (`workflows / check`) | 10 min |
 | `release` | tag `vX.Y.Z` on `main` | after `lint` and `test`, pushes `ghcr.io/nikola031ue/shop-operator:X.Y.Z` | 15 min |
 
