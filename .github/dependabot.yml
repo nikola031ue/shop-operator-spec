@@ -1,0 +1,14 @@
+# Spec 007 FR-006: monthly, one grouped PR for all GitHub Actions, including the shared workflows' pin (tags vX.Y.Z in helm-charts-spec).
+# Titles start with "ci(deps):", which passes the PR title check. Nothing is merged automatically.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      actions:
+        patterns: ["*"]
+    commit-message:
+      prefix: ci
+      include: scope
