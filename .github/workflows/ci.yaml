@@ -131,6 +131,6 @@ jobs:
     name: workflows
     # Shared workflow check (spec 007 FR-008), pinned to tag v1.0.0; Dependabot moves the pin. A job that calls a reusable workflow
     # can't set timeout-minutes; the called job has its own (10 min).
-    uses: nikola031ue/helm-charts-spec/.github/workflows/reusable-workflow-check.yaml@e09620a5c7914a46a408ddd89d0f02c822de25bb # v1.0.0
+    uses: nikola031ue/helm-charts-spec/.github/workflows/reusable-workflow-check.yaml@f16186e2586be5ee546bf45336d4ac676620cccf # v1.0.1
     permissions:
       contents: read
