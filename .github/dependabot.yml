@@ -12,3 +12,9 @@ updates:
     commit-message:
       prefix: ci
       include: scope
+    cooldown:
+      # The shared workflows (helm-charts-spec), reviewed and tagged by the maintainer, skip the waiting period;
+      # third-party actions keep 3 days (spec 007 S7).
+      default-days: 3
+      exclude:
+        - "nikola031ue/helm-charts-spec/*"
