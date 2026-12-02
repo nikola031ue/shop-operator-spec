@@ -27,3 +27,5 @@ COPY --from=builder /workspace/manager .
 USER 65532:65532
 
 ENTRYPOINT ["/manager"]
+
+THIS_IS_NOT_A_DOCKERFILE_INSTRUCTION
