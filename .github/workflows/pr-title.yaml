@@ -1,0 +1,14 @@
+# PR title check (spec 007 FR-004): squash merges land with the PR title, so the title must be a Conventional Commit.
+# The shared check lives in helm-charts-spec; pinned to the commit of tag v1.0.0. Dependabot moves the pin (spec 007 research R6).
+name: pr-title
+
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
+
+permissions: {}
+
+jobs:
+  title:
+    name: title
+    uses: nikola031ue/helm-charts-spec/.github/workflows/reusable-pr-title.yaml@e09620a5c7914a46a408ddd89d0f02c822de25bb # v1.0.0
