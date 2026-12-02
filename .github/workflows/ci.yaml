@@ -14,6 +14,7 @@ jobs:
   lint:
     name: lint
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: read
     steps:
@@ -31,6 +32,7 @@ jobs:
   test:
     name: test
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: read
     steps:
@@ -83,6 +85,7 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v')
     needs: [lint, test]
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: read
       packages: write
@@ -123,3 +126,11 @@ jobs:
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.version=${{ steps.ver.outputs.version }}
+
+  workflows:
+    name: workflows
+    # Shared workflow check (spec 007 FR-008), pinned to tag v1.0.0; Dependabot moves the pin. A job that calls a reusable workflow
+    # can't set timeout-minutes; the called job has its own (10 min).
+    uses: nikola031ue/helm-charts-spec/.github/workflows/reusable-workflow-check.yaml@e09620a5c7914a46a408ddd89d0f02c822de25bb # v1.0.0
+    permissions:
+      contents: read
